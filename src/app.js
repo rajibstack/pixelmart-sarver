@@ -12,8 +12,22 @@ import reviewRoutes from "./routes/review.routes.js";
 import orderRoutes from "./routes/order.routes.js";
 import { handleStripeWebhook } from "./controllers/order.controller.js";
 import adminRoutes from "./routes/admin.routes.js";
+import { renderStatusPage } from "./views/statusPage.js";
+import { renderHealthPage } from "./views/healthPage.js";
 
 const app = express();
+
+function buildHealthPayload() {
+  const mem = process.memoryUsage().heapUsed / (1024 * 1024);
+  return {
+    success: true,
+    message: "PixelMart server is running",
+    environment: process.env.NODE_ENV || "development",
+    uptime: Number(process.uptime().toFixed(1)),
+    memoryMB: Number(mem.toFixed(1)),
+    timestamp: new Date().toISOString(),
+  };
+}
 
 app.post(
   "/api/orders/webhook",
@@ -27,7 +41,7 @@ app.use("/api/reviews", reviewRoutes);
 app.use("/api/orders", orderRoutes);
 app.use("/api/admin", adminRoutes);
 
-app.use(helmet());
+app.use(helmet({ contentSecurityPolicy: false }));
 app.use(
   cors({
     origin: process.env.CLIENT_URL || "http://localhost:3000",
@@ -50,11 +64,16 @@ const limiter = rateLimit({
 });
 app.use(limiter);
 
+app.get("/", (req, res) => {
+  res.status(200).type("html").send(renderStatusPage());
+});
+
+app.get("/health", (req, res) => {
+  res.status(200).type("html").send(renderHealthPage(buildHealthPayload()));
+});
+
 app.get("/api/health", (req, res) => {
-  res.status(200).json({
-    success: true,
-    message: "PixelMart server is running",
-  });
+  res.status(200).json(buildHealthPayload());
 });
 
 app.use("/api/products", productRoutes);

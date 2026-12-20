@@ -3,6 +3,9 @@ import cors from "cors";
 import helmet from "helmet";
 import cookieParser from "cookie-parser";
 import { rateLimit } from "express-rate-limit";
+import { toNodeHandler } from "better-auth/node";
+import { getAuth } from "./config/auth.js";
+import productRoutes from "./routes/product.routes.js";
 
 const app = express();
 
@@ -13,6 +16,11 @@ app.use(
     credentials: true,
   })
 );
+
+app.all("/api/auth/*splat", (req, res) => {
+  return toNodeHandler(getAuth())(req, res);
+});
+
 app.use(express.json({ limit: "2mb" }));
 app.use(cookieParser());
 
@@ -30,6 +38,8 @@ app.get("/api/health", (req, res) => {
     message: "PixelMart server is running",
   });
 });
+
+app.use("/api/products", productRoutes);
 
 app.use((req, res) => {
   res.status(404).json({

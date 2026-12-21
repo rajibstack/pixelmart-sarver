@@ -1,3 +1,6 @@
+import crypto from "crypto";
+import fs from "fs";
+import path from "path";
 import express from "express";
 import { ObjectId } from "mongodb";
 import { connectDB, getDB } from "../config/db.js";
@@ -27,6 +30,27 @@ async function requireAuth(req, res, next) {
   }
 }
 
+function buildDeterministicLicenseKey(orderId, productId) {
+  const hash = crypto
+    .createHash("sha256")
+    .update(`${String(orderId)}:${String(productId || "")}`)
+    .digest("hex")
+    .slice(0, 12)
+    .toUpperCase();
+  return `PM-${hash}`;
+}
+
+function isPaidOrder(order) {
+  const status = String(order?.status || "").toLowerCase();
+  const paymentStatus = String(order?.paymentStatus || "").toLowerCase();
+  return (
+    status === "paid" ||
+    status === "completed" ||
+    paymentStatus === "paid" ||
+    paymentStatus === "completed"
+  );
+}
+
 router.get("/purchases", requireAuth, async (req, res) => {
   try {
     const db = await resolveDB();
@@ -37,7 +61,7 @@ router.get("/purchases", requireAuth, async (req, res) => {
           { $or: [{ buyerId: req.user.id }, { userId: req.user.id }] },
           {
             $or: [
-              { status: "paid" },
+              { status: { $in: ["paid", "Paid", "completed"] } },
               { paymentStatus: { $in: ["paid", "Paid", "completed"] } },
             ],
           },
@@ -46,38 +70,68 @@ router.get("/purchases", requireAuth, async (req, res) => {
       .sort({ createdAt: -1 })
       .toArray();
 
+    const orderIds = orders.map((o) => o._id);
+    const purchases =
+      orderIds.length > 0
+        ? await db
+            .collection("purchases")
+            .find({
+              buyerId: req.user.id,
+              orderId: { $in: orderIds },
+            })
+            .toArray()
+        : [];
+
+    const purchaseKeyMap = new Map(
+      purchases.map((p) => [`${String(p.orderId)}:${String(p.productId)}`, p.licenseKey])
+    );
+
     const formatted = [];
     for (const order of orders) {
+      const orderIdStr = order.orderId || String(order._id);
       const dateStr = order.createdAt
         ? new Date(order.createdAt).toISOString().slice(0, 10)
         : "";
 
       if (Array.isArray(order.items) && order.items.length > 0) {
         for (const item of order.items) {
+          const pid = String(item.productId || "");
           const amountNum = Number(item.price ?? order.totalAmount ?? 0);
+          const resolvedKey =
+            item.licenseKey ||
+            purchaseKeyMap.get(`${String(order._id)}:${pid}`) ||
+            order.licenseKey ||
+            buildDeterministicLicenseKey(order._id, pid);
+
           formatted.push({
-            _id: `${order._id}_${item.productId}`,
-            id: `${order._id}_${item.productId}`,
-            orderId: order.orderId || String(order._id),
+            _id: `${order._id}_${pid}`,
+            id: `${order._id}_${pid}`,
+            orderId: orderIdStr,
             productId: item.productId,
             productTitle: item.title || "Digital Asset",
-            license: order.license || "Commercial",
-            licenseKey: order.licenseKey || "",
+            license: item.license || order.license || "Commercial",
+            licenseKey: resolvedKey,
             amountNumeric: amountNum,
             amount: `$${amountNum.toFixed(2)}`,
             date: dateStr,
           });
         }
       } else {
+        const pid = String(order.productId || "");
         const amountNum = Number(order.amount ?? order.totalAmount ?? 0);
+        const resolvedKey =
+          order.licenseKey ||
+          purchaseKeyMap.get(`${String(order._id)}:${pid}`) ||
+          buildDeterministicLicenseKey(order._id, pid);
+
         formatted.push({
           _id: order._id,
           id: order._id,
-          orderId: order.orderId || String(order._id),
+          orderId: orderIdStr,
           productId: order.productId,
           productTitle: order.productTitle || order.title || "Digital Asset",
           license: order.license || "Commercial",
-          licenseKey: order.licenseKey || "",
+          licenseKey: resolvedKey,
           amountNumeric: amountNum,
           amount: `$${amountNum.toFixed(2)}`,
           date: dateStr,
@@ -106,16 +160,10 @@ router.get("/downloads/:orderId", requireAuth, async (req, res) => {
       $and: [
         { $or: idClauses },
         { $or: [{ buyerId: req.user.id }, { userId: req.user.id }] },
-        {
-          $or: [
-            { status: "paid" },
-            { paymentStatus: { $in: ["paid", "Paid", "completed"] } },
-          ],
-        },
       ],
     });
 
-    if (!order) {
+    if (!order || !isPaidOrder(order)) {
       return res.status(403).json({ message: "Verified purchase not found." });
     }
 
@@ -129,17 +177,42 @@ router.get("/downloads/:orderId", requireAuth, async (req, res) => {
       : { id: targetProductId };
 
     const product = await db.collection("products").findOne(productFilter);
-    if (!product?.fileStorageKey && !product?.fileUrl) {
-      return res.status(404).json({ message: "Digital asset file key unavailable." });
+    const matchedItem = Array.isArray(order.items)
+      ? order.items.find((i) => String(i.productId) === String(targetProductId))
+      : null;
+
+    const purchaseDoc = ObjectId.isValid(String(targetProductId))
+      ? await db.collection("purchases").findOne({
+          buyerId: req.user.id,
+          orderId: order._id,
+          productId: new ObjectId(String(targetProductId)),
+        })
+      : null;
+
+    const licenseKey =
+      matchedItem?.licenseKey ||
+      purchaseDoc?.licenseKey ||
+      order.licenseKey ||
+      buildDeterministicLicenseKey(order._id, targetProductId);
+
+    if (req.query?.raw === "1" && product?.fileStorageKey) {
+      const safeKey = path.basename(String(product.fileStorageKey));
+      const storageRoot = path.resolve(process.cwd(), "uploads");
+      const fullPath = path.join(storageRoot, safeKey);
+      if (fullPath.startsWith(storageRoot) && fs.existsSync(fullPath)) {
+        return res.download(fullPath);
+      }
     }
 
     return res.json({
       orderId: order.orderId || String(order._id),
-      licenseKey: order.licenseKey || "",
-      fileType: product.fileType || "ZIP",
-      fileSizeMb: Number(product.fileSizeMb || 0),
-      storageKey: product.fileStorageKey || "",
-      fileUrl: product.fileUrl || "",
+      productId: targetProductId ? String(targetProductId) : "",
+      productTitle: matchedItem?.title || product?.title || order.productTitle || "Digital Asset",
+      licenseKey,
+      fileType: product?.fileType || "ZIP",
+      fileSizeMb: Number(product?.fileSizeMb || 0),
+      storageKey: product?.fileStorageKey || "",
+      fileUrl: product?.fileUrl || "",
     });
   } catch {
     return res.status(500).json({ message: "Failed to authorize asset download." });

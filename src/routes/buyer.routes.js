@@ -33,26 +33,57 @@ router.get("/purchases", requireAuth, async (req, res) => {
     const orders = await db
       .collection("orders")
       .find({
-        $or: [{ buyerId: req.user.id }, { userId: req.user.id }],
-        paymentStatus: { $in: ["paid", "Paid", "completed"] },
+        $and: [
+          { $or: [{ buyerId: req.user.id }, { userId: req.user.id }] },
+          {
+            $or: [
+              { status: "paid" },
+              { paymentStatus: { $in: ["paid", "Paid", "completed"] } },
+            ],
+          },
+        ],
       })
       .sort({ createdAt: -1 })
       .toArray();
 
-    const formatted = orders.map((order) => ({
-      _id: order._id,
-      id: order._id,
-      orderId: order.orderId || String(order._id),
-      productId: order.productId,
-      productTitle: order.productTitle || order.title || "Digital Asset",
-      license: order.license || "Commercial",
-      licenseKey: order.licenseKey || "",
-      amountNumeric: Number(order.amount ?? 0),
-      amount: `$${Number(order.amount ?? 0).toFixed(2)}`,
-      date: order.createdAt
+    const formatted = [];
+    for (const order of orders) {
+      const dateStr = order.createdAt
         ? new Date(order.createdAt).toISOString().slice(0, 10)
-        : "",
-    }));
+        : "";
+
+      if (Array.isArray(order.items) && order.items.length > 0) {
+        for (const item of order.items) {
+          const amountNum = Number(item.price ?? order.totalAmount ?? 0);
+          formatted.push({
+            _id: `${order._id}_${item.productId}`,
+            id: `${order._id}_${item.productId}`,
+            orderId: order.orderId || String(order._id),
+            productId: item.productId,
+            productTitle: item.title || "Digital Asset",
+            license: order.license || "Commercial",
+            licenseKey: order.licenseKey || "",
+            amountNumeric: amountNum,
+            amount: `$${amountNum.toFixed(2)}`,
+            date: dateStr,
+          });
+        }
+      } else {
+        const amountNum = Number(order.amount ?? order.totalAmount ?? 0);
+        formatted.push({
+          _id: order._id,
+          id: order._id,
+          orderId: order.orderId || String(order._id),
+          productId: order.productId,
+          productTitle: order.productTitle || order.title || "Digital Asset",
+          license: order.license || "Commercial",
+          licenseKey: order.licenseKey || "",
+          amountNumeric: amountNum,
+          amount: `$${amountNum.toFixed(2)}`,
+          date: dateStr,
+        });
+      }
+    }
 
     return res.json({ orders: formatted });
   } catch {
@@ -64,32 +95,41 @@ router.get("/downloads/:orderId", requireAuth, async (req, res) => {
   try {
     const db = await resolveDB();
     const { orderId } = req.params;
+    const baseOrderId = String(orderId).split("_")[0];
 
-    const filter = ObjectId.isValid(orderId)
-      ? {
-          $and: [
-            { $or: [{ _id: new ObjectId(orderId) }, { orderId }] },
-            { $or: [{ buyerId: req.user.id }, { userId: req.user.id }] },
+    const idClauses = [{ orderId }, { orderId: baseOrderId }];
+    if (ObjectId.isValid(baseOrderId)) {
+      idClauses.push({ _id: new ObjectId(baseOrderId) });
+    }
+
+    const order = await db.collection("orders").findOne({
+      $and: [
+        { $or: idClauses },
+        { $or: [{ buyerId: req.user.id }, { userId: req.user.id }] },
+        {
+          $or: [
+            { status: "paid" },
             { paymentStatus: { $in: ["paid", "Paid", "completed"] } },
           ],
-        }
-      : {
-          orderId,
-          $or: [{ buyerId: req.user.id }, { userId: req.user.id }],
-          paymentStatus: { $in: ["paid", "Paid", "completed"] },
-        };
+        },
+      ],
+    });
 
-    const order = await db.collection("orders").findOne(filter);
     if (!order) {
       return res.status(403).json({ message: "Verified purchase not found." });
     }
 
-    const productFilter = ObjectId.isValid(String(order.productId))
-      ? { _id: new ObjectId(String(order.productId)) }
-      : { id: order.productId };
+    const targetProductId =
+      req.query?.productId ||
+      (Array.isArray(order.items) && order.items[0]?.productId) ||
+      order.productId;
+
+    const productFilter = ObjectId.isValid(String(targetProductId))
+      ? { _id: new ObjectId(String(targetProductId)) }
+      : { id: targetProductId };
 
     const product = await db.collection("products").findOne(productFilter);
-    if (!product?.fileStorageKey) {
+    if (!product?.fileStorageKey && !product?.fileUrl) {
       return res.status(404).json({ message: "Digital asset file key unavailable." });
     }
 
@@ -98,7 +138,8 @@ router.get("/downloads/:orderId", requireAuth, async (req, res) => {
       licenseKey: order.licenseKey || "",
       fileType: product.fileType || "ZIP",
       fileSizeMb: Number(product.fileSizeMb || 0),
-      storageKey: product.fileStorageKey,
+      storageKey: product.fileStorageKey || "",
+      fileUrl: product.fileUrl || "",
     });
   } catch {
     return res.status(500).json({ message: "Failed to authorize asset download." });

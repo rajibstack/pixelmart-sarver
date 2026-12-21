@@ -1,5 +1,6 @@
 import { Router } from "express";
 import {
+  confirmCheckoutSession,
   createCheckoutSession,
   listMyOrders,
 } from "../controllers/order.controller.js";
@@ -10,6 +11,7 @@ const router = Router();
 
 router.use(verifySession, checkBlocked);
 router.get("/mine", listMyOrders);
+router.get("/confirm", confirmCheckoutSession);
 router.post("/checkout", createCheckoutSession);
 
 export default router;

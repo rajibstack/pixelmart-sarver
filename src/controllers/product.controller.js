@@ -2,12 +2,18 @@ import { ObjectId } from "mongodb";
 import { getDB } from "../config/db.js";
 import { toSlug } from "../utils/slug.js";
 
+function escapeRegex(value) {
+  return String(value).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
 export async function listProducts(req, res, next) {
   try {
     const db = getDB();
     const {
       q,
       category,
+      fileType,
+      rating,
       minPrice,
       maxPrice,
       sort = "newest",
@@ -15,10 +21,21 @@ export async function listProducts(req, res, next) {
       limit = 12,
     } = req.query;
 
-    const filter = { status: "approved" };
+    const filter = { status: { $regex: /^approved$/i } };
 
-    if (category && category !== "all") {
-      filter.category = category;
+    if (category && String(category).toLowerCase() !== "all") {
+      filter.category = { $regex: new RegExp(`^${escapeRegex(category)}$`, "i") };
+    }
+
+    if (fileType && String(fileType).toLowerCase() !== "all") {
+      filter.fileType = { $regex: new RegExp(`^${escapeRegex(fileType)}$`, "i") };
+    }
+
+    if (rating !== undefined && rating !== "") {
+      const numericRating = Number(rating);
+      if (!Number.isNaN(numericRating)) {
+        filter.averageRating = { $gte: numericRating };
+      }
     }
 
     if (minPrice !== undefined || maxPrice !== undefined) {
@@ -32,10 +49,19 @@ export async function listProducts(req, res, next) {
     }
 
     if (q && String(q).trim()) {
-      filter.$text = { $search: String(q).trim() };
+      const term = escapeRegex(String(q).trim());
+      filter.$or = [
+        { title: { $regex: term, $options: "i" } },
+        { shortDescription: { $regex: term, $options: "i" } },
+        { description: { $regex: term, $options: "i" } },
+        { sellerName: { $regex: term, $options: "i" } },
+        { category: { $regex: term, $options: "i" } },
+        { tags: { $elemMatch: { $regex: term, $options: "i" } } },
+      ];
     }
 
     const sortMap = {
+      popular: { salesCount: -1, createdAt: -1 },
       newest: { createdAt: -1 },
       price_asc: { price: 1 },
       price_desc: { price: -1 },
@@ -57,14 +83,20 @@ export async function listProducts(req, res, next) {
       collection.countDocuments(filter),
     ]);
 
+    const totalPages = Math.max(1, Math.ceil(total / limitNum));
+
     res.status(200).json({
       success: true,
+      products: items,
       data: items,
+      total,
+      page: pageNum,
+      totalPages,
       pagination: {
         total,
         page: pageNum,
         limit: limitNum,
-        totalPages: Math.ceil(total / limitNum),
+        totalPages,
       },
     });
   } catch (error) {
@@ -77,7 +109,11 @@ export async function getProductBySlug(req, res, next) {
     const db = getDB();
     const { slug } = req.params;
 
-    const product = await db.collection("products").findOne({ slug });
+    const query = ObjectId.isValid(slug)
+      ? { $or: [{ slug }, { _id: new ObjectId(slug) }] }
+      : { slug };
+
+    const product = await db.collection("products").findOne(query);
 
     if (!product) {
       return res.status(404).json({
@@ -88,6 +124,7 @@ export async function getProductBySlug(req, res, next) {
 
     res.status(200).json({
       success: true,
+      product,
       data: product,
     });
   } catch (error) {
@@ -100,13 +137,18 @@ export async function createProduct(req, res, next) {
     const db = getDB();
     const {
       title,
+      shortDescription,
       description,
       category,
       price,
+      discountPrice,
       thumbnail,
       previewImages = [],
       tags = [],
       fileUrl,
+      fileStorageKey,
+      fileType,
+      fileSizeMb,
     } = req.body;
 
     if (!title || !category || price === undefined) {
@@ -124,6 +166,11 @@ export async function createProduct(req, res, next) {
       });
     }
 
+    const numericDiscount =
+      discountPrice !== undefined && discountPrice !== null && discountPrice !== ""
+        ? Number(discountPrice)
+        : null;
+
     const baseSlug = toSlug(title);
     const existing = await db.collection("products").findOne({ slug: baseSlug });
     const slug = existing ? `${baseSlug}-${Date.now().toString(36)}` : baseSlug;
@@ -132,16 +179,25 @@ export async function createProduct(req, res, next) {
     const doc = {
       title: String(title).trim(),
       slug,
+      shortDescription: String(shortDescription || "").trim(),
       description: String(description || "").trim(),
       category: String(category).trim(),
       price: numericPrice,
+      discountPrice:
+        numericDiscount !== null && !Number.isNaN(numericDiscount)
+          ? numericDiscount
+          : null,
       thumbnail: thumbnail || "",
       previewImages: Array.isArray(previewImages) ? previewImages : [],
       tags: Array.isArray(tags) ? tags : [],
       fileUrl: fileUrl || "",
+      fileStorageKey: fileStorageKey || "",
+      fileType: fileType || "ZIP",
+      fileSizeMb: fileSizeMb !== undefined ? Number(fileSizeMb) : 0,
       sellerId: req.user.id,
       sellerName: req.user.name,
-      status: "pending",
+      status: "Pending",
+      featured: false,
       averageRating: 0,
       reviewCount: 0,
       salesCount: 0,
@@ -153,6 +209,7 @@ export async function createProduct(req, res, next) {
 
     res.status(201).json({
       success: true,
+      product: { _id: result.insertedId, ...doc },
       data: { _id: result.insertedId, ...doc },
     });
   } catch (error) {
@@ -174,19 +231,27 @@ export async function updateProduct(req, res, next) {
 
     const allowedFields = [
       "title",
+      "shortDescription",
       "description",
       "category",
       "price",
+      "discountPrice",
       "thumbnail",
       "previewImages",
       "tags",
       "fileUrl",
+      "fileStorageKey",
+      "fileType",
+      "fileSizeMb",
     ];
 
     const updates = {};
     for (const key of allowedFields) {
       if (req.body[key] !== undefined) {
-        updates[key] = key === "price" ? Number(req.body[key]) : req.body[key];
+        updates[key] =
+          key === "price" || key === "discountPrice" || key === "fileSizeMb"
+            ? Number(req.body[key])
+            : req.body[key];
       }
     }
 
@@ -198,7 +263,7 @@ export async function updateProduct(req, res, next) {
     }
 
     if (req.user.role !== "admin") {
-      updates.status = "pending";
+      updates.status = "Pending";
     }
     updates.updatedAt = new Date();
 
@@ -219,6 +284,7 @@ export async function updateProduct(req, res, next) {
 
     res.status(200).json({
       success: true,
+      product: result,
       data: result,
     });
   } catch (error) {
@@ -269,6 +335,7 @@ export async function listSellerProducts(req, res, next) {
 
     res.status(200).json({
       success: true,
+      products: items,
       data: items,
     });
   } catch (error) {

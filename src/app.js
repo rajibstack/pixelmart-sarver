@@ -12,6 +12,8 @@ import reviewRoutes from "./routes/review.routes.js";
 import orderRoutes from "./routes/order.routes.js";
 import { handleStripeWebhook } from "./controllers/order.controller.js";
 import adminRoutes from "./routes/admin.routes.js";
+import sellerApplicationsRoutes from "./routes/sellerApplications.routes.js";
+import sellerRoutes from "./routes/seller.routes.js";
 import { renderStatusPage } from "./views/statusPage.js";
 import { renderHealthPage } from "./views/healthPage.js";
 
@@ -29,24 +31,18 @@ function buildHealthPayload() {
   };
 }
 
-app.post(
-  "/api/orders/webhook",
-  express.raw({ type: "application/json" }),
-  handleStripeWebhook
-);
-
-app.use("/api/cart", cartRoutes);
-app.use("/api/wishlist", wishlistRoutes);
-app.use("/api/reviews", reviewRoutes);
-app.use("/api/orders", orderRoutes);
-app.use("/api/admin", adminRoutes);
-
 app.use(helmet({ contentSecurityPolicy: false }));
 app.use(
   cors({
     origin: process.env.CLIENT_URL || "http://localhost:3000",
     credentials: true,
-  })
+  }),
+);
+
+app.post(
+  "/api/orders/webhook",
+  express.raw({ type: "application/json" }),
+  handleStripeWebhook,
 );
 
 app.all("/api/auth/*splat", (req, res) => {
@@ -77,6 +73,13 @@ app.get("/api/health", (req, res) => {
 });
 
 app.use("/api/products", productRoutes);
+app.use("/api/cart", cartRoutes);
+app.use("/api/wishlist", wishlistRoutes);
+app.use("/api/reviews", reviewRoutes);
+app.use("/api/orders", orderRoutes);
+app.use("/api/admin", adminRoutes);
+app.use("/api/seller-applications", sellerApplicationsRoutes);
+app.use("/api/seller", sellerRoutes);
 
 app.use((req, res) => {
   res.status(404).json({

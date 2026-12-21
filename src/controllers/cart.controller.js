@@ -26,7 +26,7 @@ export async function addToCart(req, res, next) {
 
     const product = await db.collection("products").findOne({
       _id: new ObjectId(productId),
-      status: "approved",
+      status: { $regex: /^approved$/i },
     });
 
     if (!product) {
@@ -45,11 +45,16 @@ export async function addToCart(req, res, next) {
       });
     }
 
+    const effectivePrice =
+      typeof product.discountPrice === "number" && product.discountPrice > 0
+        ? product.discountPrice
+        : product.price;
+
     const newItem = {
       productId: product._id,
       title: product.title,
       slug: product.slug,
-      price: product.price,
+      price: effectivePrice,
       thumbnail: product.thumbnail || "",
       sellerId: product.sellerId,
     };

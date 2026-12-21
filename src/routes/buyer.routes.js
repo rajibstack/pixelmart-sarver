@@ -1,4 +1,5 @@
 import express from "express";
+import { ObjectId } from "mongodb";
 import { connectDB, getDB } from "../config/db.js";
 import { getAuth } from "../config/auth.js";
 
@@ -56,6 +57,51 @@ router.get("/purchases", requireAuth, async (req, res) => {
     return res.json({ orders: formatted });
   } catch {
     return res.status(500).json({ message: "Failed to load purchases." });
+  }
+});
+
+router.get("/downloads/:orderId", requireAuth, async (req, res) => {
+  try {
+    const db = await resolveDB();
+    const { orderId } = req.params;
+
+    const filter = ObjectId.isValid(orderId)
+      ? {
+          $and: [
+            { $or: [{ _id: new ObjectId(orderId) }, { orderId }] },
+            { $or: [{ buyerId: req.user.id }, { userId: req.user.id }] },
+            { paymentStatus: { $in: ["paid", "Paid", "completed"] } },
+          ],
+        }
+      : {
+          orderId,
+          $or: [{ buyerId: req.user.id }, { userId: req.user.id }],
+          paymentStatus: { $in: ["paid", "Paid", "completed"] },
+        };
+
+    const order = await db.collection("orders").findOne(filter);
+    if (!order) {
+      return res.status(403).json({ message: "Verified purchase not found." });
+    }
+
+    const productFilter = ObjectId.isValid(String(order.productId))
+      ? { _id: new ObjectId(String(order.productId)) }
+      : { id: order.productId };
+
+    const product = await db.collection("products").findOne(productFilter);
+    if (!product?.fileStorageKey) {
+      return res.status(404).json({ message: "Digital asset file key unavailable." });
+    }
+
+    return res.json({
+      orderId: order.orderId || String(order._id),
+      licenseKey: order.licenseKey || "",
+      fileType: product.fileType || "ZIP",
+      fileSizeMb: Number(product.fileSizeMb || 0),
+      storageKey: product.fileStorageKey,
+    });
+  } catch {
+    return res.status(500).json({ message: "Failed to authorize asset download." });
   }
 });
 

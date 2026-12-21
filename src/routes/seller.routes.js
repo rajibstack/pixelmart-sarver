@@ -185,4 +185,22 @@ router.delete("/products/:id", async (req, res) => {
   }
 });
 
+router.get("/sales", async (req, res) => {
+  try {
+    const db = await resolveDB();
+    const sales = await db
+      .collection("orders")
+      .find({
+        sellerId: req.user.id,
+        paymentStatus: { $in: ["paid", "Paid", "completed"] },
+      })
+      .sort({ createdAt: -1 })
+      .toArray();
+
+    return res.json({ sales });
+  } catch {
+    return res.status(500).json({ message: "Failed to load sales records." });
+  }
+});
+
 export default router;

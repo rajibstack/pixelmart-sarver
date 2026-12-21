@@ -12,6 +12,7 @@ import reviewRoutes from "./routes/review.routes.js";
 import orderRoutes from "./routes/order.routes.js";
 import { handleStripeWebhook } from "./controllers/order.controller.js";
 import adminRoutes from "./routes/admin.routes.js";
+import buyerRoutes from "./routes/buyer.routes.js";
 import sellerApplicationsRoutes from "./routes/sellerApplications.routes.js";
 import sellerRoutes from "./routes/seller.routes.js";
 import { renderStatusPage } from "./views/statusPage.js";
@@ -78,6 +79,7 @@ app.use("/api/wishlist", wishlistRoutes);
 app.use("/api/reviews", reviewRoutes);
 app.use("/api/orders", orderRoutes);
 app.use("/api/admin", adminRoutes);
+app.use("/api/buyer", buyerRoutes);
 app.use("/api/seller-applications", sellerApplicationsRoutes);
 app.use("/api/seller", sellerRoutes);
 

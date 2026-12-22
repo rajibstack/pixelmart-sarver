@@ -7,6 +7,7 @@ import { toNodeHandler } from "better-auth/node";
 import { connectDB } from "./config/db.js";
 import { getAuth } from "./config/auth.js";
 import productRoutes from "./routes/product.routes.js";
+import { listPublicCreators } from "./controllers/product.controller.js";
 import cartRoutes from "./routes/cart.routes.js";
 import wishlistRoutes from "./routes/wishlist.routes.js";
 import reviewRoutes from "./routes/review.routes.js";
@@ -55,15 +56,11 @@ app.use(
       return callback(new Error("Not allowed by CORS"));
     },
     credentials: true,
-  }),
+  })
 );
 
 app.use(async (req, res, next) => {
-  if (
-    req.path === "/" ||
-    req.path === "/health" ||
-    req.path === "/api/health"
-  ) {
+  if (req.path === "/" || req.path === "/health" || req.path === "/api/health") {
     return next();
   }
   try {
@@ -81,7 +78,7 @@ app.use(async (req, res, next) => {
 app.post(
   "/api/orders/webhook",
   express.raw({ type: "application/json" }),
-  handleStripeWebhook,
+  handleStripeWebhook
 );
 
 app.all("/api/auth/*splat", (req, res) => {
@@ -110,6 +107,8 @@ app.get("/health", (req, res) => {
 app.get("/api/health", (req, res) => {
   res.status(200).json(buildHealthPayload());
 });
+
+app.get("/api/creators", listPublicCreators);
 
 app.use("/api/products", productRoutes);
 app.use("/api/cart", cartRoutes);

@@ -20,10 +20,26 @@ async function requireSeller(req, res, next) {
     if (!session?.user) {
       return res.status(401).json({ message: "Unauthorized" });
     }
-    if (session.user.role !== "seller") {
+
+    const db = await resolveDB();
+    const uid = String(session.user.id);
+    const filter = ObjectId.isValid(uid)
+      ? { $or: [{ _id: new ObjectId(uid) }, { _id: uid }, { id: uid }] }
+      : { $or: [{ _id: uid }, { id: uid }] };
+
+    const dbUser = await db.collection("user").findOne(filter);
+    const role = dbUser?.role || session.user.role;
+    const status = String(dbUser?.status || session.user.status || "active").toLowerCase();
+
+    if (status === "blocked" || status === "banned") {
+      return res.status(403).json({ message: "Account is blocked." });
+    }
+
+    if (role !== "seller" && role !== "admin") {
       return res.status(403).json({ message: "Forbidden: Seller access required" });
     }
-    req.user = session.user;
+
+    req.user = { ...session.user, role, status };
     next();
   } catch {
     return res.status(401).json({ message: "Unauthorized" });

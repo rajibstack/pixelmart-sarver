@@ -4,6 +4,7 @@ import {
   deleteProduct,
   getProductBySlug,
   listProducts,
+  listPublicCreators,
   listSellerProducts,
   updateProduct,
 } from "../controllers/product.controller.js";
@@ -14,6 +15,7 @@ import { requireOwner } from "../middlewares/owner.middleware.js";
 const router = Router();
 
 router.get("/", listProducts);
+router.get("/creators", listPublicCreators);
 router.get("/seller/mine", verifySession, requireRole("seller", "admin"), listSellerProducts);
 router.get("/:slug", getProductBySlug);
 

@@ -6,6 +6,71 @@ function escapeRegex(value) {
   return String(value).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
+function buildUserMatch(rawId) {
+  const value = String(rawId || "");
+  if (!value) return null;
+  if (ObjectId.isValid(value)) {
+    return { $or: [{ _id: new ObjectId(value) }, { _id: value }, { id: value }] };
+  }
+  return { $or: [{ _id: value }, { id: value }] };
+}
+
+async function attachSellerImages(db, products) {
+  if (!Array.isArray(products) || products.length === 0) return products;
+
+  const sellerIds = [
+    ...new Set(
+      products
+        .map((p) => String(p?.sellerId || p?.seller?._id || p?.seller?.id || ""))
+        .filter(Boolean)
+    ),
+  ];
+
+  if (sellerIds.length === 0) return products;
+
+  const oidList = sellerIds.filter((id) => ObjectId.isValid(id)).map((id) => new ObjectId(id));
+  const users = await db
+    .collection("user")
+    .find(
+      {
+        $or: [
+          { id: { $in: sellerIds } },
+          { _id: { $in: sellerIds } },
+          ...(oidList.length > 0 ? [{ _id: { $in: oidList } }] : []),
+        ],
+      },
+      { projection: { _id: 1, id: 1, name: 1, image: 1, avatar: 1 } }
+    )
+    .toArray();
+
+  const imageBySellerId = new Map();
+  for (const u of users) {
+    const img = u?.image || u?.avatar || "";
+    if (!img) continue;
+    if (u.id) imageBySellerId.set(String(u.id), img);
+    if (u._id) imageBySellerId.set(String(u._id), img);
+  }
+
+  return products.map((product) => {
+    const sid = String(product?.sellerId || product?.seller?._id || product?.seller?.id || "");
+    const latestImage =
+      imageBySellerId.get(sid) ||
+      product?.sellerImage ||
+      product?.seller?.image ||
+      "";
+    return {
+      ...product,
+      sellerImage: latestImage,
+      seller: {
+        ...(product.seller || {}),
+        id: product?.seller?.id || product?.sellerId || "",
+        name: product?.seller?.name || product?.sellerName || "Verified Creator",
+        image: latestImage,
+      },
+    };
+  });
+}
+
 export async function listProducts(req, res, next) {
   try {
     const db = getDB();
@@ -39,32 +104,62 @@ export async function listProducts(req, res, next) {
     }
 
     if (minPrice !== undefined || maxPrice !== undefined) {
-      filter.price = {};
+      const priceCond = {};
       if (minPrice !== undefined && minPrice !== "") {
-        filter.price.$gte = Number(minPrice);
+        priceCond.$gte = Number(minPrice);
       }
       if (maxPrice !== undefined && maxPrice !== "") {
-        filter.price.$lte = Number(maxPrice);
+        priceCond.$lte = Number(maxPrice);
+      }
+      if (Object.keys(priceCond).length > 0) {
+        filter.$and = [
+          ...(filter.$and || []),
+          {
+            $or: [
+              { discountPrice: { $gt: 0, ...priceCond } },
+              {
+                $and: [
+                  {
+                    $or: [
+                      { discountPrice: null },
+                      { discountPrice: { $exists: false } },
+                      { discountPrice: { $lte: 0 } },
+                    ],
+                  },
+                  { price: priceCond },
+                ],
+              },
+            ],
+          },
+        ];
       }
     }
 
     if (q && String(q).trim()) {
       const term = escapeRegex(String(q).trim());
-      filter.$or = [
-        { title: { $regex: term, $options: "i" } },
-        { shortDescription: { $regex: term, $options: "i" } },
-        { description: { $regex: term, $options: "i" } },
-        { sellerName: { $regex: term, $options: "i" } },
-        { category: { $regex: term, $options: "i" } },
-        { tags: { $elemMatch: { $regex: term, $options: "i" } } },
+      filter.$and = [
+        ...(filter.$and || []),
+        {
+          $or: [
+            { title: { $regex: term, $options: "i" } },
+            { shortDescription: { $regex: term, $options: "i" } },
+            { description: { $regex: term, $options: "i" } },
+            { sellerName: { $regex: term, $options: "i" } },
+            { category: { $regex: term, $options: "i" } },
+            { tags: { $elemMatch: { $regex: term, $options: "i" } } },
+          ],
+        },
       ];
     }
 
     const sortMap = {
       popular: { salesCount: -1, createdAt: -1 },
+      "best-selling": { salesCount: -1, createdAt: -1 },
       newest: { createdAt: -1 },
       price_asc: { price: 1 },
+      "price-asc": { price: 1 },
       price_desc: { price: -1 },
+      "price-desc": { price: -1 },
       rating: { averageRating: -1, createdAt: -1 },
     };
 
@@ -73,7 +168,7 @@ export async function listProducts(req, res, next) {
     const skip = (pageNum - 1) * limitNum;
 
     const collection = db.collection("products");
-    const [items, total] = await Promise.all([
+    const [rawItems, total] = await Promise.all([
       collection
         .find(filter)
         .sort(sortMap[sort] || sortMap.newest)
@@ -83,8 +178,10 @@ export async function listProducts(req, res, next) {
       collection.countDocuments(filter),
     ]);
 
+    const items = await attachSellerImages(db, rawItems);
     const totalPages = Math.max(1, Math.ceil(total / limitNum));
 
+    res.set("Cache-Control", "no-store");
     res.status(200).json({
       success: true,
       products: items,
@@ -98,6 +195,85 @@ export async function listProducts(req, res, next) {
         limit: limitNum,
         totalPages,
       },
+    });
+  } catch (error) {
+    next(error);
+  }
+}
+
+export async function listPublicCreators(req, res, next) {
+  try {
+    const db = getDB();
+    const limit = Math.min(20, Math.max(1, Number(req.query?.limit) || 8));
+
+    const approvedProducts = await db
+      .collection("products")
+      .find({ status: { $regex: /^approved$/i } })
+      .project({ sellerId: 1, sellerName: 1, sellerImage: 1 })
+      .toArray();
+
+    const grouped = new Map();
+    for (const prod of approvedProducts) {
+      const sellerId = String(prod?.sellerId || "");
+      const name = String(prod?.sellerName || "Verified Creator").trim();
+      const key = sellerId || name.toLowerCase();
+      const prev = grouped.get(key);
+      if (prev) {
+        prev.count += 1;
+      } else {
+        grouped.set(key, {
+          sellerId,
+          name,
+          image: prod?.sellerImage || "",
+          count: 1,
+        });
+      }
+    }
+
+    const creatorsList = [...grouped.values()]
+      .sort((a, b) => b.count - a.count)
+      .slice(0, limit);
+
+    const sellerIds = creatorsList.map((c) => c.sellerId).filter(Boolean);
+    const oidList = sellerIds
+      .filter((id) => ObjectId.isValid(id))
+      .map((id) => new ObjectId(id));
+
+    if (sellerIds.length > 0) {
+      const users = await db
+        .collection("user")
+        .find(
+          {
+            $or: [
+              { id: { $in: sellerIds } },
+              { _id: { $in: sellerIds } },
+              ...(oidList.length > 0 ? [{ _id: { $in: oidList } }] : []),
+            ],
+          },
+          { projection: { _id: 1, id: 1, name: 1, image: 1, avatar: 1 } }
+        )
+        .toArray();
+
+      const userMap = new Map();
+      for (const u of users) {
+        if (u.id) userMap.set(String(u.id), u);
+        if (u._id) userMap.set(String(u._id), u);
+      }
+
+      for (const creator of creatorsList) {
+        const u = userMap.get(creator.sellerId);
+        if (u) {
+          creator.name = u.name || creator.name;
+          creator.image = u.image || u.avatar || creator.image || "";
+        }
+      }
+    }
+
+    res.set("Cache-Control", "no-store");
+    res.status(200).json({
+      success: true,
+      creators: creatorsList,
+      data: creatorsList,
     });
   } catch (error) {
     next(error);
@@ -122,10 +298,29 @@ export async function getProductBySlug(req, res, next) {
       });
     }
 
+    const [enriched] = await attachSellerImages(db, [product]);
+
+    const reviews = await db
+      .collection("reviews")
+      .find({
+        productId: {
+          $in: [String(product._id), product._id],
+        },
+      })
+      .sort({ createdAt: -1 })
+      .toArray()
+      .catch(() => []);
+
+    const enrichedProduct = {
+      ...enriched,
+      reviews: reviews.length > 0 ? reviews : product.reviews || [],
+    };
+
+    res.set("Cache-Control", "no-store");
     res.status(200).json({
       success: true,
-      product,
-      data: product,
+      product: enrichedProduct,
+      data: enrichedProduct,
     });
   } catch (error) {
     next(error);
@@ -175,6 +370,11 @@ export async function createProduct(req, res, next) {
     const existing = await db.collection("products").findOne({ slug: baseSlug });
     const slug = existing ? `${baseSlug}-${Date.now().toString(36)}` : baseSlug;
 
+    const userFilter = buildUserMatch(req.user.id);
+    const sellerDoc = userFilter
+      ? await db.collection("user").findOne(userFilter, { projection: { image: 1, name: 1 } })
+      : null;
+
     const now = new Date();
     const doc = {
       title: String(title).trim(),
@@ -195,7 +395,8 @@ export async function createProduct(req, res, next) {
       fileType: fileType || "ZIP",
       fileSizeMb: fileSizeMb !== undefined ? Number(fileSizeMb) : 0,
       sellerId: req.user.id,
-      sellerName: req.user.name,
+      sellerName: sellerDoc?.name || req.user.name,
+      sellerImage: sellerDoc?.image || req.user.image || "",
       status: "Pending",
       featured: false,
       averageRating: 0,
@@ -226,6 +427,21 @@ export async function updateProduct(req, res, next) {
       return res.status(400).json({
         success: false,
         message: "Invalid product ID",
+      });
+    }
+
+    const existing = await db.collection("products").findOne({ _id: new ObjectId(id) });
+    if (!existing) {
+      return res.status(404).json({
+        success: false,
+        message: "Product not found",
+      });
+    }
+
+    if (req.user.role !== "admin" && String(existing.sellerId) !== String(req.user.id)) {
+      return res.status(403).json({
+        success: false,
+        message: "Forbidden",
       });
     }
 
@@ -275,17 +491,12 @@ export async function updateProduct(req, res, next) {
         { returnDocument: "after" }
       );
 
-    if (!result) {
-      return res.status(404).json({
-        success: false,
-        message: "Product not found",
-      });
-    }
+    const updated = result?.value ?? result;
 
     res.status(200).json({
       success: true,
-      product: result,
-      data: result,
+      product: updated,
+      data: updated,
     });
   } catch (error) {
     next(error);
@@ -304,16 +515,22 @@ export async function deleteProduct(req, res, next) {
       });
     }
 
-    const result = await db
-      .collection("products")
-      .deleteOne({ _id: new ObjectId(id) });
-
-    if (result.deletedCount === 0) {
+    const existing = await db.collection("products").findOne({ _id: new ObjectId(id) });
+    if (!existing) {
       return res.status(404).json({
         success: false,
         message: "Product not found",
       });
     }
+
+    if (req.user.role !== "admin" && String(existing.sellerId) !== String(req.user.id)) {
+      return res.status(403).json({
+        success: false,
+        message: "Forbidden",
+      });
+    }
+
+    await db.collection("products").deleteOne({ _id: new ObjectId(id) });
 
     res.status(200).json({
       success: true,

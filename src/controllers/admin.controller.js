@@ -1,6 +1,12 @@
 import { ObjectId } from "mongodb";
 import { getDB } from "../config/db.js";
 
+function buildUserQuery(id) {
+  return ObjectId.isValid(id)
+    ? { $or: [{ _id: new ObjectId(id) }, { id }] }
+    : { id };
+}
+
 export async function getAdminStats(req, res, next) {
   try {
     const db = getDB();
@@ -14,13 +20,32 @@ export async function getAdminStats(req, res, next) {
     ] = await Promise.all([
       db.collection("user").countDocuments(),
       db.collection("products").countDocuments(),
-      db.collection("products").countDocuments({ status: "pending" }),
-      db.collection("orders").countDocuments({ status: "paid" }),
+      db.collection("products").countDocuments({ status: /^pending$/i }),
+      db.collection("orders").countDocuments({
+        $or: [
+          { status: { $in: ["paid", "Paid", "completed"] } },
+          { paymentStatus: { $in: ["paid", "Paid", "completed"] } },
+        ],
+      }),
       db
         .collection("orders")
         .aggregate([
-          { $match: { status: "paid" } },
-          { $group: { _id: null, totalRevenue: { $sum: "$totalAmount" } } },
+          {
+            $match: {
+              $or: [
+                { status: { $in: ["paid", "Paid", "completed"] } },
+                { paymentStatus: { $in: ["paid", "Paid", "completed"] } },
+              ],
+            },
+          },
+          {
+            $group: {
+              _id: null,
+              totalRevenue: {
+                $sum: { $ifNull: ["$totalAmount", "$amount", 0] },
+              },
+            },
+          },
         ])
         .toArray(),
     ]);
@@ -32,7 +57,7 @@ export async function getAdminStats(req, res, next) {
         totalProducts,
         pendingProducts,
         totalOrders,
-        totalRevenue: revenueResult[0]?.totalRevenue || 0,
+        totalRevenue: Number(revenueResult[0]?.totalRevenue || 0),
       },
     });
   } catch (error) {
@@ -44,7 +69,10 @@ export async function listAllProducts(req, res, next) {
   try {
     const db = getDB();
     const { status } = req.query;
-    const filter = status && status !== "all" ? { status } : {};
+    const filter =
+      status && String(status).toLowerCase() !== "all"
+        ? { status: new RegExp(`^${String(status).trim()}$`, "i") }
+        : {};
 
     const products = await db
       .collection("products")
@@ -62,14 +90,20 @@ export async function moderateProduct(req, res, next) {
   try {
     const db = getDB();
     const { id } = req.params;
-    const { status } = req.body;
+    const rawStatus = String(req.body?.status || "").toLowerCase();
 
     if (!ObjectId.isValid(id)) {
       return res.status(400).json({ success: false, message: "Invalid product ID" });
     }
 
-    const allowedStatuses = ["approved", "rejected", "pending"];
-    if (!allowedStatuses.includes(status)) {
+    const statusMap = {
+      approved: "Approved",
+      rejected: "Rejected",
+      pending: "Pending",
+    };
+    const nextStatus = statusMap[rawStatus];
+
+    if (!nextStatus) {
       return res.status(400).json({ success: false, message: "Invalid status" });
     }
 
@@ -77,15 +111,16 @@ export async function moderateProduct(req, res, next) {
       .collection("products")
       .findOneAndUpdate(
         { _id: new ObjectId(id) },
-        { $set: { status, updatedAt: new Date() } },
+        { $set: { status: nextStatus, updatedAt: new Date() } },
         { returnDocument: "after" }
       );
 
-    if (!result) {
+    const updated = result?.value ?? result;
+    if (!updated) {
       return res.status(404).json({ success: false, message: "Product not found" });
     }
 
-    res.status(200).json({ success: true, data: result });
+    res.status(200).json({ success: true, data: updated });
   } catch (error) {
     next(error);
   }
@@ -96,14 +131,7 @@ export async function listAllUsers(req, res, next) {
     const db = getDB();
     const users = await db
       .collection("user")
-      .find(
-        {},
-        {
-          projection: {
-            password: 0,
-          },
-        }
-      )
+      .find({}, { projection: { password: 0 } })
       .sort({ createdAt: -1 })
       .toArray();
 
@@ -124,23 +152,20 @@ export async function updateUserRole(req, res, next) {
       return res.status(400).json({ success: false, message: "Invalid role" });
     }
 
-    const query = ObjectId.isValid(id)
-      ? { $or: [{ _id: new ObjectId(id) }, { id }] }
-      : { id };
-
     const result = await db
       .collection("user")
       .findOneAndUpdate(
-        query,
+        buildUserQuery(id),
         { $set: { role, updatedAt: new Date() } },
         { returnDocument: "after", projection: { password: 0 } }
       );
 
-    if (!result) {
+    const updated = result?.value ?? result;
+    if (!updated) {
       return res.status(404).json({ success: false, message: "User not found" });
     }
 
-    res.status(200).json({ success: true, data: result });
+    res.status(200).json({ success: true, data: updated });
   } catch (error) {
     next(error);
   }
@@ -156,23 +181,26 @@ export async function toggleUserBlock(req, res, next) {
       return res.status(400).json({ success: false, message: "isBlocked must be boolean" });
     }
 
-    const query = ObjectId.isValid(id)
-      ? { $or: [{ _id: new ObjectId(id) }, { id }] }
-      : { id };
-
     const result = await db
       .collection("user")
       .findOneAndUpdate(
-        query,
-        { $set: { isBlocked, updatedAt: new Date() } },
+        buildUserQuery(id),
+        {
+          $set: {
+            isBlocked,
+            status: isBlocked ? "blocked" : "active",
+            updatedAt: new Date(),
+          },
+        },
         { returnDocument: "after", projection: { password: 0 } }
       );
 
-    if (!result) {
+    const updated = result?.value ?? result;
+    if (!updated) {
       return res.status(404).json({ success: false, message: "User not found" });
     }
 
-    res.status(200).json({ success: true, data: result });
+    res.status(200).json({ success: true, data: updated });
   } catch (error) {
     next(error);
   }

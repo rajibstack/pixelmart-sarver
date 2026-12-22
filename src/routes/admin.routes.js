@@ -13,6 +13,14 @@ function resolveDB() {
   }
 }
 
+function buildUserFilter(rawId) {
+  const value = String(rawId || "");
+  if (ObjectId.isValid(value)) {
+    return { $or: [{ _id: new ObjectId(value) }, { _id: value }, { id: value }] };
+  }
+  return { $or: [{ _id: value }, { id: value }] };
+}
+
 async function requireAdmin(req, res, next) {
   try {
     const auth = getAuth();
@@ -20,10 +28,21 @@ async function requireAdmin(req, res, next) {
     if (!session?.user) {
       return res.status(401).json({ message: "Unauthorized" });
     }
-    if (session.user.role !== "admin") {
+
+    const db = await resolveDB();
+    const dbUser = await db.collection("user").findOne(buildUserFilter(session.user.id));
+    const role = dbUser?.role || session.user.role;
+    const status = String(dbUser?.status || session.user.status || "active").toLowerCase();
+
+    if (status === "blocked" || status === "banned") {
+      return res.status(403).json({ message: "Account is blocked." });
+    }
+
+    if (role !== "admin") {
       return res.status(403).json({ message: "Forbidden: Admin access required" });
     }
-    req.user = session.user;
+
+    req.user = { ...session.user, role, status };
     next();
   } catch {
     return res.status(401).json({ message: "Unauthorized" });
@@ -37,13 +56,13 @@ router.get("/overview", async (req, res) => {
     const db = await resolveDB();
     const [totalUsers, pendingSellers, pendingProducts, orderTotals] = await Promise.all([
       db.collection("user").countDocuments(),
-      db.collection("sellerApplications").countDocuments({ status: "Pending" }),
-      db.collection("products").countDocuments({ status: "Pending" }),
+      db.collection("sellerApplications").countDocuments({ status: /^pending$/i }),
+      db.collection("products").countDocuments({ status: /^pending$/i }),
       db
         .collection("orders")
         .aggregate([
           { $match: { paymentStatus: { $in: ["paid", "Paid", "completed"] } } },
-          { $group: { _id: null, gmv: { $sum: "$amount" } } },
+          { $group: { _id: null, gmv: { $sum: { $ifNull: ["$amount", "$totalAmount"] } } } },
         ])
         .toArray(),
     ]);
@@ -73,8 +92,15 @@ router.get("/seller-applications", async (req, res) => {
 
 router.patch("/seller-applications/:id", async (req, res) => {
   try {
-    const { status, rejectionReason } = req.body;
-    if (!["Approved", "Rejected"].includes(status)) {
+    if (!ObjectId.isValid(req.params.id)) {
+      return res.status(400).json({ message: "Invalid application ID." });
+    }
+
+    const rawStatus = String(req.body?.status || "").toLowerCase();
+    const status =
+      rawStatus === "approved" ? "Approved" : rawStatus === "rejected" ? "Rejected" : null;
+
+    if (!status) {
       return res.status(400).json({ message: "Invalid status." });
     }
 
@@ -85,26 +111,27 @@ router.patch("/seller-applications/:id", async (req, res) => {
       return res.status(404).json({ message: "Application not found." });
     }
 
+    const now = new Date();
     await db.collection("sellerApplications").updateOne(
       { _id: appId },
       {
         $set: {
           status,
-          rejectionReason: status === "Rejected" ? rejectionReason || "" : "",
-          updatedAt: new Date(),
+          rejectionReason: status === "Rejected" ? String(req.body?.rejectionReason || "").trim() : "",
+          reviewedBy: req.user.id,
+          reviewedAt: now,
+          updatedAt: now,
         },
       }
     );
 
     if (status === "Approved" && appDoc.userId) {
-      const userFilter = ObjectId.isValid(String(appDoc.userId))
-        ? { $or: [{ id: appDoc.userId }, { _id: new ObjectId(String(appDoc.userId)) }] }
-        : { id: appDoc.userId };
-
-      await db.collection("user").updateOne(userFilter, { $set: { role: "seller" } });
+      await db
+        .collection("user")
+        .updateOne(buildUserFilter(appDoc.userId), { $set: { role: "seller", updatedAt: now } });
     }
 
-    return res.json({ message: `Application ${status}.` });
+    return res.json({ message: `Application ${status}.`, status });
   } catch {
     return res.status(500).json({ message: "Failed to update application." });
   }
@@ -126,11 +153,17 @@ router.get("/products", async (req, res) => {
 
 router.patch("/products/:id", async (req, res) => {
   try {
-    const updates = { updatedAt: new Date() };
-    if (["Approved", "Rejected", "Pending"].includes(req.body.status)) {
-      updates.status = req.body.status;
+    if (!ObjectId.isValid(req.params.id)) {
+      return res.status(400).json({ message: "Invalid product ID." });
     }
-    if (typeof req.body.featured === "boolean") {
+
+    const updates = { updatedAt: new Date() };
+    const statusLower = String(req.body?.status || "").toLowerCase();
+    if (statusLower === "approved") updates.status = "Approved";
+    else if (statusLower === "rejected") updates.status = "Rejected";
+    else if (statusLower === "pending") updates.status = "Pending";
+
+    if (typeof req.body?.featured === "boolean") {
       updates.featured = req.body.featured;
     }
 
@@ -169,11 +202,10 @@ router.patch("/users/:id/role", async (req, res) => {
     }
 
     const db = await resolveDB();
-    const filter = ObjectId.isValid(req.params.id)
-      ? { $or: [{ _id: new ObjectId(req.params.id) }, { id: req.params.id }] }
-      : { id: req.params.id };
+    const result = await db
+      .collection("user")
+      .updateOne(buildUserFilter(req.params.id), { $set: { role, updatedAt: new Date() } });
 
-    const result = await db.collection("user").updateOne(filter, { $set: { role } });
     if (!result.matchedCount) {
       return res.status(404).json({ message: "User not found." });
     }

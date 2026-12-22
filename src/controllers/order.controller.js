@@ -15,28 +15,34 @@ async function finalizeOrderPayment(db, orderId, paymentRef = "") {
 
   const orderOid = new ObjectId(String(orderId));
   const ordersCol = db.collection("orders");
-  const order = await ordersCol.findOne({ _id: orderOid });
-  if (!order) return null;
-
-  if (order.status === "paid" || order.paymentStatus === "paid") {
-    return order;
-  }
+  const existing = await ordersCol.findOne({ _id: orderOid });
+  if (!existing) return null;
 
   const now = new Date();
-  await ordersCol.updateOne(
-    { _id: orderOid },
+  const lockResult = await ordersCol.findOneAndUpdate(
+    {
+      _id: orderOid,
+      finalizedAt: { $exists: false },
+    },
     {
       $set: {
         status: "paid",
         paymentStatus: "paid",
-        paymentRef: paymentRef || order.paymentRef || "",
-        paidAt: now,
+        paymentRef: paymentRef || existing.paymentRef || "",
+        paidAt: existing.paidAt || now,
+        finalizedAt: now,
         updatedAt: now,
       },
-    }
+    },
+    { returnDocument: "after" }
   );
 
-  for (const item of order.items || []) {
+  const lockedOrder = lockResult?.value ?? lockResult;
+  if (!lockedOrder) {
+    return ordersCol.findOne({ _id: orderOid });
+  }
+
+  for (const item of lockedOrder.items || []) {
     const pid = item?.productId;
     if (!pid || !ObjectId.isValid(String(pid))) continue;
 
@@ -54,10 +60,10 @@ async function finalizeOrderPayment(db, orderId, paymentRef = "") {
       `PM-${crypto.randomBytes(6).toString("hex").toUpperCase()}`;
 
     await db.collection("purchases").updateOne(
-      { buyerId: order.buyerId, productId: prodOid },
+      { buyerId: lockedOrder.buyerId, productId: prodOid },
       {
         $setOnInsert: {
-          buyerId: order.buyerId,
+          buyerId: lockedOrder.buyerId,
           orderId: orderOid,
           productId: prodOid,
           sellerId: item.sellerId || "",
@@ -74,7 +80,7 @@ async function finalizeOrderPayment(db, orderId, paymentRef = "") {
     );
   }
 
-  await db.collection("cart").deleteOne({ userId: order.buyerId });
+  await db.collection("cart").deleteOne({ userId: lockedOrder.buyerId });
   return ordersCol.findOne({ _id: orderOid });
 }
 
@@ -268,8 +274,15 @@ export async function listMyOrders(req, res, next) {
     const orders = await db
       .collection("orders")
       .find({
-        $or: [{ buyerId: req.user.id }, { userId: req.user.id }],
-        $or: [{ status: "paid" }, { paymentStatus: { $in: ["paid", "Paid", "completed"] } }],
+        $and: [
+          { $or: [{ buyerId: req.user.id }, { userId: req.user.id }] },
+          {
+            $or: [
+              { status: "paid" },
+              { paymentStatus: { $in: ["paid", "Paid", "completed"] } },
+            ],
+          },
+        ],
       })
       .sort({ createdAt: -1 })
       .toArray();

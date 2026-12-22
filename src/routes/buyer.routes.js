@@ -31,9 +31,13 @@ async function requireAuth(req, res, next) {
 }
 
 function buildDeterministicLicenseKey(orderId, productId) {
+  const salt =
+    process.env.LICENSE_KEY_SALT ||
+    process.env.BETTER_AUTH_SECRET ||
+    "pixelmart-license-salt";
   const hash = crypto
     .createHash("sha256")
-    .update(`${String(orderId)}:${String(productId || "")}`)
+    .update(`${salt}:${String(orderId)}:${String(productId || "")}`)
     .digest("hex")
     .slice(0, 12)
     .toUpperCase();
@@ -83,7 +87,10 @@ router.get("/purchases", requireAuth, async (req, res) => {
         : [];
 
     const purchaseKeyMap = new Map(
-      purchases.map((p) => [`${String(p.orderId)}:${String(p.productId)}`, p.licenseKey])
+      purchases.map((p) => [
+        `${String(p.orderId)}:${String(p.productId)}`,
+        p.licenseKey,
+      ])
     );
 
     const formatted = [];
@@ -139,7 +146,7 @@ router.get("/purchases", requireAuth, async (req, res) => {
       }
     }
 
-    return res.json({ orders: formatted });
+    return res.json({ success: true, data: formatted, orders: formatted });
   } catch {
     return res.status(500).json({ message: "Failed to load purchases." });
   }
@@ -198,8 +205,11 @@ router.get("/downloads/:orderId", requireAuth, async (req, res) => {
     if (req.query?.raw === "1" && product?.fileStorageKey) {
       const safeKey = path.basename(String(product.fileStorageKey));
       const storageRoot = path.resolve(process.cwd(), "uploads");
-      const fullPath = path.join(storageRoot, safeKey);
-      if (fullPath.startsWith(storageRoot) && fs.existsSync(fullPath)) {
+      const fullPath = path.resolve(storageRoot, safeKey);
+      if (
+        fullPath.startsWith(storageRoot + path.sep) &&
+        fs.existsSync(fullPath)
+      ) {
         return res.download(fullPath);
       }
     }
@@ -207,7 +217,11 @@ router.get("/downloads/:orderId", requireAuth, async (req, res) => {
     return res.json({
       orderId: order.orderId || String(order._id),
       productId: targetProductId ? String(targetProductId) : "",
-      productTitle: matchedItem?.title || product?.title || order.productTitle || "Digital Asset",
+      productTitle:
+        matchedItem?.title ||
+        product?.title ||
+        order.productTitle ||
+        "Digital Asset",
       licenseKey,
       fileType: product?.fileType || "ZIP",
       fileSizeMb: Number(product?.fileSizeMb || 0),

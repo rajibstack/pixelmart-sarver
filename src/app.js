@@ -4,6 +4,7 @@ import helmet from "helmet";
 import cookieParser from "cookie-parser";
 import { rateLimit } from "express-rate-limit";
 import { toNodeHandler } from "better-auth/node";
+import { connectDB } from "./config/db.js";
 import { getAuth } from "./config/auth.js";
 import productRoutes from "./routes/product.routes.js";
 import cartRoutes from "./routes/cart.routes.js";
@@ -56,6 +57,26 @@ app.use(
     credentials: true,
   }),
 );
+
+app.use(async (req, res, next) => {
+  if (
+    req.path === "/" ||
+    req.path === "/health" ||
+    req.path === "/api/health"
+  ) {
+    return next();
+  }
+  try {
+    await connectDB();
+    next();
+  } catch (err) {
+    console.error("MongoDB connection error:", err.message);
+    res.status(500).json({
+      success: false,
+      message: "Database connection failed",
+    });
+  }
+});
 
 app.post(
   "/api/orders/webhook",

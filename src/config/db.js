@@ -2,6 +2,7 @@ import { MongoClient } from "mongodb";
 
 let client;
 let db;
+let clientPromise;
 
 export async function connectDB() {
   if (db) return db;
@@ -13,8 +14,12 @@ export async function connectDB() {
     throw new Error("MONGODB_URI is missing in environment variables");
   }
 
-  client = new MongoClient(uri);
-  await client.connect();
+  if (!clientPromise) {
+    client = new MongoClient(uri);
+    clientPromise = client.connect();
+  }
+
+  client = await clientPromise;
   db = client.db(dbName);
   return db;
 }

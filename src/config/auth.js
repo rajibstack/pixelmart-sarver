@@ -8,12 +8,22 @@ export function getAuth() {
   if (authInstance) return authInstance;
 
   const db = getDB();
+  const isProd = process.env.NODE_ENV === "production";
+
+  const trustedOrigins = [
+    "http://localhost:3000",
+    "https://pixelmart-client-olive.vercel.app",
+    "https://pixelmart-client-*.vercel.app",
+    ...(process.env.CLIENT_URL
+      ? process.env.CLIENT_URL.split(",").map((u) => u.trim()).filter(Boolean)
+      : []),
+  ];
 
   authInstance = betterAuth({
     database: mongodbAdapter(db),
     secret: process.env.BETTER_AUTH_SECRET,
     baseURL: process.env.BETTER_AUTH_URL || "http://localhost:5000",
-    trustedOrigins: [process.env.CLIENT_URL || "http://localhost:3000"],
+    trustedOrigins: [...new Set(trustedOrigins)],
     emailAndPassword: {
       enabled: true,
     },
@@ -21,6 +31,12 @@ export function getAuth() {
       google: {
         clientId: process.env.GOOGLE_CLIENT_ID || "",
         clientSecret: process.env.GOOGLE_CLIENT_SECRET || "",
+      },
+    },
+    advanced: {
+      defaultCookieAttributes: {
+        sameSite: isProd ? "none" : "lax",
+        secure: isProd,
       },
     },
     user: {

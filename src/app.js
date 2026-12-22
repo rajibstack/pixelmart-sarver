@@ -32,10 +32,27 @@ function buildHealthPayload() {
   };
 }
 
+const allowedOrigins = [
+  "http://localhost:3000",
+  "https://pixelmart-client-olive.vercel.app",
+  ...(process.env.CLIENT_URL
+    ? process.env.CLIENT_URL.split(",")
+        .map((url) => url.trim())
+        .filter(Boolean)
+    : []),
+];
+
 app.use(helmet({ contentSecurityPolicy: false }));
 app.use(
   cors({
-    origin: process.env.CLIENT_URL || "http://localhost:3000",
+    origin(origin, callback) {
+      if (!origin) return callback(null, true);
+      const isAllowed =
+        allowedOrigins.includes(origin) ||
+        /^https:\/\/pixelmart-client.*\.vercel\.app$/.test(origin);
+      if (isAllowed) return callback(null, true);
+      return callback(new Error("Not allowed by CORS"));
+    },
     credentials: true,
   }),
 );

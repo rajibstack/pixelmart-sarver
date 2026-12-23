@@ -17,6 +17,7 @@ import adminRoutes from "./routes/admin.routes.js";
 import buyerRoutes from "./routes/buyer.routes.js";
 import sellerApplicationsRoutes from "./routes/sellerApplications.routes.js";
 import sellerRoutes from "./routes/seller.routes.js";
+import aiRoutes from "./routes/ai.routes.js";
 import { renderStatusPage } from "./views/statusPage.js";
 import { renderHealthPage } from "./views/healthPage.js";
 
@@ -39,7 +40,7 @@ const allowedOrigins = [
   "https://pixelmart-client-olive.vercel.app",
   ...(process.env.CLIENT_URL
     ? process.env.CLIENT_URL.split(",")
-        .map((url) => url.trim())
+        .map((url) => url.trim().replace(/\/+$/, ""))
         .filter(Boolean)
     : []),
 ];
@@ -49,9 +50,10 @@ app.use(
   cors({
     origin(origin, callback) {
       if (!origin) return callback(null, true);
+      const cleanOrigin = origin.replace(/\/+$/, "");
       const isAllowed =
-        allowedOrigins.includes(origin) ||
-        /^https:\/\/pixelmart-client.*\.vercel\.app$/.test(origin);
+        allowedOrigins.includes(cleanOrigin) ||
+        /^https:\/\/pixelmart-client.*\.vercel\.app$/.test(cleanOrigin);
       if (isAllowed) return callback(null, true);
       return callback(new Error("Not allowed by CORS"));
     },
@@ -119,6 +121,7 @@ app.use("/api/admin", adminRoutes);
 app.use("/api/buyer", buyerRoutes);
 app.use("/api/seller-applications", sellerApplicationsRoutes);
 app.use("/api/seller", sellerRoutes);
+app.use("/api/ai", aiRoutes);
 
 app.use((req, res) => {
   res.status(404).json({
@@ -128,6 +131,8 @@ app.use((req, res) => {
 });
 
 app.use((err, req, res, next) => {
+  if (res.headersSent) return next(err);
+  console.error("Unhandled error:", err.message);
   const statusCode = err.statusCode || 500;
   res.status(statusCode).json({
     success: false,

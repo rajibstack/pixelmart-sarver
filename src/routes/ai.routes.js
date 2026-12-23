@@ -1,11 +1,7 @@
 import express from "express";
-import mongoose from "mongoose";
+import { connectDB } from "../config/db.js";
 
 const router = express.Router();
-
-function resolveProductModel(req) {
-  return req.app.get("ProductModel") || mongoose.models.Product || null;
-}
 
 function buildProductContext(products = []) {
   return products.slice(0, 60).map((p) => ({
@@ -26,8 +22,12 @@ function fallbackRecommendations(query, products = []) {
 
   const scored = products
     .map((p) => {
-      const hay = `${p.title} ${p.category} ${(p.tags || []).join(" ")} ${p.description || ""}`.toLowerCase();
-      const score = terms.reduce((acc, term) => acc + (hay.includes(term) ? 1 : 0), 0);
+      const hay =
+        `${p.title} ${p.category} ${(p.tags || []).join(" ")} ${p.description || ""}`.toLowerCase();
+      const score = terms.reduce(
+        (acc, term) => acc + (hay.includes(term) ? 1 : 0),
+        0,
+      );
       return { product: p, score };
     })
     .sort((a, b) => b.score - a.score)
@@ -55,17 +55,35 @@ function safeParseJson(rawText) {
   return JSON.parse(cleaned);
 }
 
+async function loadApprovedProducts(req) {
+  const Product = req.app.get("ProductModel");
+  if (Product && typeof Product.find === "function") {
+    return Product.find({ status: { $in: ["Approved", "approved"] } }).lean();
+  }
+
+  const db = await connectDB();
+  if (db && typeof db.collection === "function") {
+    return db
+      .collection("products")
+      .find({ status: { $in: ["Approved", "approved"] } })
+      .toArray();
+  }
+
+  return [];
+}
+
 router.post("/recommendations", async (req, res) => {
   try {
-    const query = String(req.body?.query || "").trim().slice(0, 500);
+    const query = String(req.body?.query || "")
+      .trim()
+      .slice(0, 500);
     if (!query) {
-      return res.status(400).json({ message: "Please enter a search or project prompt." });
+      return res
+        .status(400)
+        .json({ message: "Please enter a search or project prompt." });
     }
 
-    const Product = resolveProductModel(req);
-    const products = Product
-      ? await Product.find({ status: { $in: ["Approved", "approved"] } }).lean()
-      : [];
+    const products = await loadApprovedProducts(req);
 
     if (!products.length) {
       return res.json({
@@ -81,7 +99,9 @@ router.post("/recommendations", async (req, res) => {
     const model = process.env.GEMINI_MODEL || "gemini-2.5-flash";
 
     const respondWith = (source, data) => {
-      const validRecs = (Array.isArray(data?.recommendations) ? data.recommendations : [])
+      const validRecs = (
+        Array.isArray(data?.recommendations) ? data.recommendations : []
+      )
         .filter((r) => productMap.has(String(r?.productId)))
         .slice(0, 4);
 
@@ -126,23 +146,25 @@ router.post("/recommendations", async (req, res) => {
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), 12000);
 
+    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
+
     let aiRes;
     try {
-      aiRes = await fetch(
-        `[https://generativelanguage.googleapis.com/v1beta/models/$](https://generativelanguage.googleapis.com/v1beta/models/$){encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`,
-        {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          signal: controller.signal,
-          body: JSON.stringify({
-            contents: [{ parts: [{ text: prompt }] }],
-            generationConfig: {
-              temperature: 0.3,
-              responseMimeType: "application/json",
-            },
-          }),
-        }
-      );
+      aiRes = await fetch(endpoint, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "x-goog-api-key": apiKey,
+        },
+        signal: controller.signal,
+        body: JSON.stringify({
+          contents: [{ parts: [{ text: prompt }] }],
+          generationConfig: {
+            temperature: 0.3,
+            responseMimeType: "application/json",
+          },
+        }),
+      });
     } finally {
       clearTimeout(timeoutId);
     }

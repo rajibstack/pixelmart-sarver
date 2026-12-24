@@ -28,7 +28,10 @@ async function attachSellerImages(db, products) {
 
   if (sellerIds.length === 0) return products;
 
-  const oidList = sellerIds.filter((id) => ObjectId.isValid(id)).map((id) => new ObjectId(id));
+  const oidList = sellerIds
+    .filter((id) => ObjectId.isValid(id))
+    .map((id) => new ObjectId(id));
+
   const users = await db
     .collection("user")
     .find(
@@ -39,33 +42,60 @@ async function attachSellerImages(db, products) {
           ...(oidList.length > 0 ? [{ _id: { $in: oidList } }] : []),
         ],
       },
-      { projection: { _id: 1, id: 1, name: 1, image: 1, avatar: 1 } }
+      {
+        projection: {
+          _id: 1,
+          id: 1,
+          name: 1,
+          image: 1,
+          avatar: 1,
+          isVerifiedSeller: 1,
+          sellerVerificationStatus: 1,
+        },
+      }
     )
     .toArray();
 
-  const imageBySellerId = new Map();
+  const metaBySellerId = new Map();
   for (const u of users) {
-    const img = u?.image || u?.avatar || "";
-    if (!img) continue;
-    if (u.id) imageBySellerId.set(String(u.id), img);
-    if (u._id) imageBySellerId.set(String(u._id), img);
+    const meta = {
+      image: u?.image || u?.avatar || "",
+      isVerifiedSeller: Boolean(
+        u?.isVerifiedSeller || u?.sellerVerificationStatus === "verified"
+      ),
+      sellerVerificationStatus: u?.sellerVerificationStatus || "unverified",
+    };
+    if (u.id) metaBySellerId.set(String(u.id), meta);
+    if (u._id) metaBySellerId.set(String(u._id), meta);
   }
 
   return products.map((product) => {
-    const sid = String(product?.sellerId || product?.seller?._id || product?.seller?.id || "");
+    const sid = String(
+      product?.sellerId || product?.seller?._id || product?.seller?.id || ""
+    );
+    const meta = metaBySellerId.get(sid);
     const latestImage =
-      imageBySellerId.get(sid) ||
-      product?.sellerImage ||
-      product?.seller?.image ||
-      "";
+      meta?.image || product?.sellerImage || product?.seller?.image || "";
+    const isVerifiedSeller = Boolean(
+      meta?.isVerifiedSeller ??
+        product?.isVerifiedSeller ??
+        product?.seller?.isVerifiedSeller
+    );
+
     return {
       ...product,
       sellerImage: latestImage,
+      isVerifiedSeller,
+      sellerVerificationStatus:
+        meta?.sellerVerificationStatus ||
+        product?.sellerVerificationStatus ||
+        (isVerifiedSeller ? "verified" : "unverified"),
       seller: {
         ...(product.seller || {}),
         id: product?.seller?.id || product?.sellerId || "",
         name: product?.seller?.name || product?.sellerName || "Verified Creator",
         image: latestImage,
+        isVerifiedSeller,
       },
     };
   });
@@ -90,13 +120,17 @@ export async function listProducts(req, res, next) {
 
     if (category && String(category).toLowerCase() !== "all") {
       andConditions.push({
-        category: { $regex: new RegExp(`^${escapeRegex(String(category).trim())}$`, "i") },
+        category: {
+          $regex: new RegExp(`^${escapeRegex(String(category).trim())}$`, "i"),
+        },
       });
     }
 
     if (fileType && String(fileType).toLowerCase() !== "all") {
       andConditions.push({
-        fileType: { $regex: new RegExp(`^${escapeRegex(String(fileType).trim())}$`, "i") },
+        fileType: {
+          $regex: new RegExp(`^${escapeRegex(String(fileType).trim())}$`, "i"),
+        },
       });
     }
 
@@ -125,8 +159,10 @@ export async function listProducts(req, res, next) {
       ],
     };
 
-    const hasMin = minPrice !== undefined && minPrice !== "" && !Number.isNaN(Number(minPrice));
-    const hasMax = maxPrice !== undefined && maxPrice !== "" && !Number.isNaN(Number(maxPrice));
+    const hasMin =
+      minPrice !== undefined && minPrice !== "" && !Number.isNaN(Number(minPrice));
+    const hasMax =
+      maxPrice !== undefined && maxPrice !== "" && !Number.isNaN(Number(maxPrice));
 
     if (hasMin || hasMax) {
       const priceExprConditions = [];
@@ -242,6 +278,7 @@ export async function listPublicCreators(req, res, next) {
           name,
           image: prod?.sellerImage || "",
           count: 1,
+          isVerifiedSeller: false,
         });
       }
     }
@@ -266,7 +303,17 @@ export async function listPublicCreators(req, res, next) {
               ...(oidList.length > 0 ? [{ _id: { $in: oidList } }] : []),
             ],
           },
-          { projection: { _id: 1, id: 1, name: 1, image: 1, avatar: 1 } }
+          {
+            projection: {
+              _id: 1,
+              id: 1,
+              name: 1,
+              image: 1,
+              avatar: 1,
+              isVerifiedSeller: 1,
+              sellerVerificationStatus: 1,
+            },
+          }
         )
         .toArray();
 
@@ -281,6 +328,9 @@ export async function listPublicCreators(req, res, next) {
         if (u) {
           creator.name = u.name || creator.name;
           creator.image = u.image || u.avatar || creator.image || "";
+          creator.isVerifiedSeller = Boolean(
+            u.isVerifiedSeller || u.sellerVerificationStatus === "verified"
+          );
         }
       }
     }
@@ -388,7 +438,9 @@ export async function createProduct(req, res, next) {
 
     const userFilter = buildUserMatch(req.user.id);
     const sellerDoc = userFilter
-      ? await db.collection("user").findOne(userFilter, { projection: { image: 1, name: 1 } })
+      ? await db
+          .collection("user")
+          .findOne(userFilter, { projection: { image: 1, name: 1 } })
       : null;
 
     const now = new Date();

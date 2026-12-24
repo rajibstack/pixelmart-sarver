@@ -83,103 +83,117 @@ export async function listProducts(req, res, next) {
       maxPrice,
       sort = "newest",
       page = 1,
-      limit = 12,
+      limit = 6,
     } = req.query;
 
-    const filter = { status: { $regex: /^approved$/i } };
+    const andConditions = [{ status: { $regex: /^approved$/i } }];
 
     if (category && String(category).toLowerCase() !== "all") {
-      filter.category = { $regex: new RegExp(`^${escapeRegex(category)}$`, "i") };
+      andConditions.push({
+        category: { $regex: new RegExp(`^${escapeRegex(String(category).trim())}$`, "i") },
+      });
     }
 
     if (fileType && String(fileType).toLowerCase() !== "all") {
-      filter.fileType = { $regex: new RegExp(`^${escapeRegex(fileType)}$`, "i") };
+      andConditions.push({
+        fileType: { $regex: new RegExp(`^${escapeRegex(String(fileType).trim())}$`, "i") },
+      });
     }
 
     if (rating !== undefined && rating !== "") {
       const numericRating = Number(rating);
       if (!Number.isNaN(numericRating)) {
-        filter.averageRating = { $gte: numericRating };
+        andConditions.push({
+          $or: [
+            { averageRating: { $gte: numericRating } },
+            { rating: { $gte: numericRating } },
+          ],
+        });
       }
     }
 
-    if (minPrice !== undefined || maxPrice !== undefined) {
-      const priceCond = {};
-      if (minPrice !== undefined && minPrice !== "") {
-        priceCond.$gte = Number(minPrice);
+    const effectivePriceExpr = {
+      $cond: [
+        {
+          $and: [
+            { $ne: ["$discountPrice", null] },
+            { $gt: ["$discountPrice", 0] },
+          ],
+        },
+        "$discountPrice",
+        "$price",
+      ],
+    };
+
+    const hasMin = minPrice !== undefined && minPrice !== "" && !Number.isNaN(Number(minPrice));
+    const hasMax = maxPrice !== undefined && maxPrice !== "" && !Number.isNaN(Number(maxPrice));
+
+    if (hasMin || hasMax) {
+      const priceExprConditions = [];
+      if (hasMin) {
+        priceExprConditions.push({ $gte: [effectivePriceExpr, Number(minPrice)] });
       }
-      if (maxPrice !== undefined && maxPrice !== "") {
-        priceCond.$lte = Number(maxPrice);
+      if (hasMax) {
+        priceExprConditions.push({ $lte: [effectivePriceExpr, Number(maxPrice)] });
       }
-      if (Object.keys(priceCond).length > 0) {
-        filter.$and = [
-          ...(filter.$and || []),
-          {
-            $or: [
-              { discountPrice: { $gt: 0, ...priceCond } },
-              {
-                $and: [
-                  {
-                    $or: [
-                      { discountPrice: null },
-                      { discountPrice: { $exists: false } },
-                      { discountPrice: { $lte: 0 } },
-                    ],
-                  },
-                  { price: priceCond },
-                ],
-              },
-            ],
-          },
-        ];
-      }
+      andConditions.push({
+        $expr: { $and: priceExprConditions },
+      });
     }
 
     if (q && String(q).trim()) {
       const term = escapeRegex(String(q).trim());
-      filter.$and = [
-        ...(filter.$and || []),
-        {
-          $or: [
-            { title: { $regex: term, $options: "i" } },
-            { shortDescription: { $regex: term, $options: "i" } },
-            { description: { $regex: term, $options: "i" } },
-            { sellerName: { $regex: term, $options: "i" } },
-            { category: { $regex: term, $options: "i" } },
-            { tags: { $elemMatch: { $regex: term, $options: "i" } } },
-          ],
-        },
-      ];
+      const regex = new RegExp(term, "i");
+      andConditions.push({
+        $or: [
+          { title: regex },
+          { shortDescription: regex },
+          { description: regex },
+          { sellerName: regex },
+          { category: regex },
+          { tags: { $elemMatch: { $regex: regex } } },
+        ],
+      });
     }
 
     const sortMap = {
-      popular: { salesCount: -1, createdAt: -1 },
-      "best-selling": { salesCount: -1, createdAt: -1 },
-      newest: { createdAt: -1 },
-      price_asc: { price: 1 },
-      "price-asc": { price: 1 },
-      price_desc: { price: -1 },
-      "price-desc": { price: -1 },
-      rating: { averageRating: -1, createdAt: -1 },
+      popular: { salesCount: -1, totalSales: -1, createdAt: -1, _id: -1 },
+      "best-selling": { salesCount: -1, totalSales: -1, createdAt: -1, _id: -1 },
+      newest: { createdAt: -1, _id: -1 },
+      price_asc: { effectivePrice: 1, _id: 1 },
+      "price-asc": { effectivePrice: 1, _id: 1 },
+      price_desc: { effectivePrice: -1, _id: -1 },
+      "price-desc": { effectivePrice: -1, _id: -1 },
+      rating: { averageRating: -1, rating: -1, createdAt: -1, _id: -1 },
     };
 
-    const pageNum = Math.max(1, Number(page) || 1);
-    const limitNum = Math.min(50, Math.max(1, Number(limit) || 12));
-    const skip = (pageNum - 1) * limitNum;
+    const pageNum = Math.max(1, parseInt(page, 10) || 1);
+    const pageSize = Math.min(50, Math.max(1, parseInt(limit, 10) || 6));
+    const skip = (pageNum - 1) * pageSize;
 
     const collection = db.collection("products");
-    const [rawItems, total] = await Promise.all([
-      collection
-        .find(filter)
-        .sort(sortMap[sort] || sortMap.newest)
-        .skip(skip)
-        .limit(limitNum)
-        .toArray(),
-      collection.countDocuments(filter),
-    ]);
+    const pipeline = [
+      { $match: { $and: andConditions } },
+      { $addFields: { effectivePrice: effectivePriceExpr } },
+      {
+        $facet: {
+          products: [
+            { $sort: sortMap[sort] || sortMap.newest },
+            { $skip: skip },
+            { $limit: pageSize },
+            { $project: { effectivePrice: 0 } },
+          ],
+          totalCount: [{ $count: "count" }],
+        },
+      },
+    ];
+
+    const [facetResult] = await collection.aggregate(pipeline).toArray();
+    const rawItems = facetResult?.products || [];
+    const total = facetResult?.totalCount?.[0]?.count || 0;
 
     const items = await attachSellerImages(db, rawItems);
-    const totalPages = Math.max(1, Math.ceil(total / limitNum));
+    const totalPages = Math.max(1, Math.ceil(total / pageSize));
 
     res.set("Cache-Control", "no-store");
     res.status(200).json({
@@ -188,11 +202,13 @@ export async function listProducts(req, res, next) {
       data: items,
       total,
       page: pageNum,
+      pageSize,
       totalPages,
       pagination: {
         total,
         page: pageNum,
-        limit: limitNum,
+        pageSize,
+        limit: pageSize,
         totalPages,
       },
     });

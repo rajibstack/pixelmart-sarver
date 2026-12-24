@@ -18,6 +18,7 @@ import buyerRoutes from "./routes/buyer.routes.js";
 import sellerApplicationsRoutes from "./routes/sellerApplications.routes.js";
 import sellerRoutes from "./routes/seller.routes.js";
 import aiRoutes from "./routes/ai.routes.js";
+import analyticsRoutes from "./routes/analytics.routes.js";
 import { renderStatusPage } from "./views/statusPage.js";
 import { renderHealthPage } from "./views/healthPage.js";
 
@@ -122,6 +123,7 @@ app.use("/api/buyer", buyerRoutes);
 app.use("/api/seller-applications", sellerApplicationsRoutes);
 app.use("/api/seller", sellerRoutes);
 app.use("/api/ai", aiRoutes);
+app.use("/api/analytics", analyticsRoutes);
 
 app.use((req, res) => {
   res.status(404).json({

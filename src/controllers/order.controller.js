@@ -2,6 +2,7 @@ import crypto from "crypto";
 import Stripe from "stripe";
 import { ObjectId } from "mongodb";
 import { getDB } from "../config/db.js";
+import { consumeCouponForOrder } from "./coupon.controller.js";
 
 const PLATFORM_FEE_RATE = 0.1;
 
@@ -93,27 +94,69 @@ export async function createCheckoutSession(req, res, next) {
       return res.status(400).json({ success: false, message: "Cart is empty" });
     }
 
-    const normalizedItems = cart.items.map((item) => {
-      const price = Number(item.price || 0);
-      const platformFee = Number((price * PLATFORM_FEE_RATE).toFixed(2));
-      const sellerShare = Number((price - platformFee).toFixed(2));
+    const rawItems = cart.items.map((item) => ({
+      productId: ObjectId.isValid(String(item.productId))
+        ? new ObjectId(String(item.productId))
+        : item.productId,
+      title: item.title,
+      slug: item.slug || "",
+      price: Number(item.price || 0),
+      thumbnail: item.thumbnail || "",
+      sellerId: item.sellerId || "",
+    }));
+
+    const subtotalAmount = Number(
+      rawItems.reduce((sum, item) => sum + item.price, 0).toFixed(2)
+    );
+
+    let discountAmount = 0;
+    let appliedCoupon = null;
+    const rawCouponCode = String(req.body?.couponCode || "").trim();
+
+    if (rawCouponCode) {
+      const couponResult = await consumeCouponForOrder({
+        db,
+        code: rawCouponCode,
+        userId: req.user.id,
+        subtotal: subtotalAmount,
+      });
+
+      if (!couponResult.valid) {
+        return res.status(couponResult.status || 400).json({
+          success: false,
+          message: couponResult.message || "Invalid coupon code.",
+        });
+      }
+
+      discountAmount = Number(couponResult.coupon.discountAmount || 0);
+      appliedCoupon = {
+        code: couponResult.coupon.code,
+        discountType: couponResult.coupon.discountType,
+        discountValue: couponResult.coupon.discountValue,
+        discountAmount,
+      };
+    }
+
+    const totalAmount = Number(
+      Math.max(0, subtotalAmount - discountAmount).toFixed(2)
+    );
+    const discountRatio =
+      subtotalAmount > 0 ? totalAmount / subtotalAmount : 1;
+
+    const normalizedItems = rawItems.map((item) => {
+      const effectivePrice = Number((item.price * discountRatio).toFixed(2));
+      const platformFee = Number(
+        (effectivePrice * PLATFORM_FEE_RATE).toFixed(2)
+      );
+      const sellerShare = Number((effectivePrice - platformFee).toFixed(2));
       return {
-        productId: ObjectId.isValid(String(item.productId))
-          ? new ObjectId(String(item.productId))
-          : item.productId,
-        title: item.title,
-        slug: item.slug || "",
-        price,
+        ...item,
+        price: effectivePrice,
         platformFee,
         sellerShare,
-        thumbnail: item.thumbnail || "",
-        sellerId: item.sellerId || "",
       };
     });
 
-    const totalAmount = Number(
-      normalizedItems.reduce((sum, item) => sum + item.price, 0).toFixed(2)
-    );
     const platformFeeTotal = Number(
       normalizedItems.reduce((sum, item) => sum + item.platformFee, 0).toFixed(2)
     );
@@ -127,6 +170,9 @@ export async function createCheckoutSession(req, res, next) {
       userId: req.user.id,
       buyerEmail: req.user.email,
       items: normalizedItems,
+      subtotalAmount,
+      discountAmount,
+      appliedCoupon,
       totalAmount,
       platformFeeTotal,
       sellerShareTotal,
@@ -162,7 +208,11 @@ export async function createCheckoutSession(req, res, next) {
       line_items: normalizedItems.map((item) => ({
         price_data: {
           currency: "usd",
-          product_data: { name: item.title },
+          product_data: {
+            name: appliedCoupon
+              ? `${item.title} (${appliedCoupon.code})`
+              : item.title,
+          },
           unit_amount: Math.max(50, Math.round(item.price * 100)),
         },
         quantity: 1,
@@ -170,6 +220,7 @@ export async function createCheckoutSession(req, res, next) {
       metadata: {
         orderId,
         buyerId: req.user.id,
+        couponCode: appliedCoupon?.code || "",
       },
       success_url: `${clientUrl}/checkout?status=success&session_id={CHECKOUT_SESSION_ID}`,
       cancel_url: `${clientUrl}/cart?canceled=1`,

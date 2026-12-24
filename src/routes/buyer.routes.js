@@ -82,6 +82,56 @@ router.get("/purchases", async (req, res) => {
       ]),
     );
 
+    const productIds = new Set();
+    for (const order of orders) {
+      if (Array.isArray(order.items) && order.items.length > 0) {
+        for (const item of order.items) {
+          if (item?.productId) productIds.add(String(item.productId));
+        }
+      } else if (order?.productId) {
+        productIds.add(String(order.productId));
+      }
+    }
+
+    const oidList = [...productIds]
+      .filter((id) => ObjectId.isValid(id))
+      .map((id) => new ObjectId(id));
+
+    const productDocs =
+      productIds.size > 0
+        ? await db
+            .collection("products")
+            .find({
+              $or: [
+                { id: { $in: [...productIds] } },
+                ...(oidList.length > 0 ? [{ _id: { $in: oidList } }] : []),
+              ],
+            })
+            .project({
+              _id: 1,
+              id: 1,
+              currentVersion: 1,
+              updates: 1,
+              updatedAt: 1,
+            })
+            .toArray()
+        : [];
+
+    const productMetaMap = new Map();
+    for (const prod of productDocs) {
+      const meta = {
+        currentVersion: prod?.currentVersion || "1.0.0",
+        updatesCount: Array.isArray(prod?.updates) ? prod.updates.length : 0,
+        latestUpdate:
+          Array.isArray(prod?.updates) && prod.updates.length > 0
+            ? prod.updates[prod.updates.length - 1]
+            : null,
+        updatedAt: prod?.updatedAt || null,
+      };
+      if (prod?._id) productMetaMap.set(String(prod._id), meta);
+      if (prod?.id) productMetaMap.set(String(prod.id), meta);
+    }
+
     const formatted = [];
     for (const order of orders) {
       const orderIdStr = order.orderId || String(order._id);
@@ -98,6 +148,7 @@ router.get("/purchases", async (req, res) => {
             purchaseKeyMap.get(`${String(order._id)}:${pid}`) ||
             order.licenseKey ||
             buildDeterministicLicenseKey(order._id, pid);
+          const pMeta = productMetaMap.get(pid);
 
           formatted.push({
             _id: `${order._id}_${pid}`,
@@ -110,6 +161,10 @@ router.get("/purchases", async (req, res) => {
             amountNumeric: amountNum,
             amount: `$${amountNum.toFixed(2)}`,
             date: dateStr,
+            currentVersion: pMeta?.currentVersion || "1.0.0",
+            updatesCount: pMeta?.updatesCount || 0,
+            latestUpdate: pMeta?.latestUpdate || null,
+            updatedAt: pMeta?.updatedAt || null,
           });
         }
       } else {
@@ -119,6 +174,7 @@ router.get("/purchases", async (req, res) => {
           order.licenseKey ||
           purchaseKeyMap.get(`${String(order._id)}:${pid}`) ||
           buildDeterministicLicenseKey(order._id, pid);
+        const pMeta = productMetaMap.get(pid);
 
         formatted.push({
           _id: order._id,
@@ -131,6 +187,10 @@ router.get("/purchases", async (req, res) => {
           amountNumeric: amountNum,
           amount: `$${amountNum.toFixed(2)}`,
           date: dateStr,
+          currentVersion: pMeta?.currentVersion || "1.0.0",
+          updatesCount: pMeta?.updatesCount || 0,
+          latestUpdate: pMeta?.latestUpdate || null,
+          updatedAt: pMeta?.updatedAt || null,
         });
       }
     }
@@ -138,6 +198,92 @@ router.get("/purchases", async (req, res) => {
     return res.json({ success: true, data: formatted, orders: formatted });
   } catch {
     return res.status(500).json({ message: "Failed to load purchases." });
+  }
+});
+
+router.get("/product-updates", async (req, res) => {
+  try {
+    const db = await resolveDB();
+    const buyerId = String(req.user.id);
+
+    const notifications = await db
+      .collection("product_update_notifications")
+      .find({ buyerId })
+      .sort({ createdAt: -1 })
+      .limit(100)
+      .toArray();
+
+    const unreadCount = notifications.filter((n) => !n.isRead).length;
+
+    res.set("Cache-Control", "no-store");
+    return res.json({
+      success: true,
+      unreadCount,
+      updates: notifications,
+      data: notifications,
+    });
+  } catch {
+    return res
+      .status(500)
+      .json({ message: "Failed to load product updates." });
+  }
+});
+
+router.patch("/product-updates/read-all", async (req, res) => {
+  try {
+    const db = await resolveDB();
+    const buyerId = String(req.user.id);
+
+    await db
+      .collection("product_update_notifications")
+      .updateMany(
+        { buyerId, isRead: false },
+        { $set: { isRead: true, readAt: new Date() } },
+      );
+
+    return res.json({
+      success: true,
+      message: "All product updates marked as read.",
+    });
+  } catch {
+    return res
+      .status(500)
+      .json({ message: "Failed to update notifications." });
+  }
+});
+
+router.patch("/product-updates/:notificationId/read", async (req, res) => {
+  try {
+    const db = await resolveDB();
+    const { notificationId } = req.params;
+    const buyerId = String(req.user.id);
+
+    if (!ObjectId.isValid(notificationId)) {
+      return res.status(400).json({ message: "Invalid notification ID." });
+    }
+
+    const result = await db
+      .collection("product_update_notifications")
+      .findOneAndUpdate(
+        { _id: new ObjectId(notificationId), buyerId },
+        { $set: { isRead: true, readAt: new Date() } },
+        { returnDocument: "after" },
+      );
+
+    const updated = result?.value ?? result;
+    if (!updated) {
+      return res.status(404).json({ message: "Notification not found." });
+    }
+
+    return res.json({
+      success: true,
+      notification: updated,
+      data: updated,
+    });
+  } catch {
+    return res
+      .status(500)
+      .json({ message: "Failed to mark notification as read." });
   }
 });
 
@@ -212,6 +358,8 @@ router.get("/downloads/:orderId", async (req, res) => {
         order.productTitle ||
         "Digital Asset",
       licenseKey,
+      currentVersion: product?.currentVersion || "1.0.0",
+      updates: Array.isArray(product?.updates) ? product.updates : [],
       fileType: product?.fileType || "ZIP",
       fileSizeMb: Number(product?.fileSizeMb || 0),
       storageKey: product?.fileStorageKey || "",

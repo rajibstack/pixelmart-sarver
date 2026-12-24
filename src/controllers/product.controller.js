@@ -15,6 +15,64 @@ function buildUserMatch(rawId) {
   return { $or: [{ _id: value }, { id: value }] };
 }
 
+function bumpSemver(currentVersion = "1.0.0") {
+  const parts = String(currentVersion || "1.0.0")
+    .split(".")
+    .map((n) => Number.parseInt(n, 10));
+  const major = Number.isFinite(parts[0]) ? parts[0] : 1;
+  const minor = Number.isFinite(parts[1]) ? parts[1] : 0;
+  const patch = Number.isFinite(parts[2]) ? parts[2] : 0;
+  return `${major}.${minor}.${patch + 1}`;
+}
+
+async function createBuyerUpdateNotifications(db, product, updateEntry) {
+  const productIdStr = String(product._id);
+  const candidateProductIds = ObjectId.isValid(productIdStr)
+    ? [productIdStr, new ObjectId(productIdStr)]
+    : [productIdStr];
+
+  const orders = await db
+    .collection("orders")
+    .find({
+      status: { $in: ["paid", "completed", "succeeded", "Paid", "Completed"] },
+      $or: [
+        { productId: { $in: candidateProductIds } },
+        { "items.productId": { $in: candidateProductIds } },
+      ],
+    })
+    .project({ buyerId: 1, userId: 1, customerId: 1 })
+    .toArray()
+    .catch(() => []);
+
+  const buyerIds = [
+    ...new Set(
+      orders
+        .map((o) => String(o?.buyerId || o?.userId || o?.customerId || "").trim())
+        .filter(Boolean)
+    ),
+  ];
+
+  if (buyerIds.length === 0) return 0;
+
+  const now = new Date();
+  const docs = buyerIds.map((buyerId) => ({
+    buyerId,
+    productId: productIdStr,
+    productTitle: product.title || "Purchased Product",
+    productSlug: product.slug || productIdStr,
+    thumbnail: product.thumbnail || "",
+    version: updateEntry.version,
+    summary: updateEntry.summary,
+    fileUrl: updateEntry.fileUrl || product.fileUrl || "",
+    isRead: false,
+    createdAt: now,
+    readAt: null,
+  }));
+
+  await db.collection("product_update_notifications").insertMany(docs);
+  return docs.length;
+}
+
 async function attachSellerImages(db, products) {
   if (!Array.isArray(products) || products.length === 0) return products;
 
@@ -462,6 +520,8 @@ export async function createProduct(req, res, next) {
       fileStorageKey: fileStorageKey || "",
       fileType: fileType || "ZIP",
       fileSizeMb: fileSizeMb !== undefined ? Number(fileSizeMb) : 0,
+      currentVersion: "1.0.0",
+      updates: [],
       sellerId: req.user.id,
       sellerName: sellerDoc?.name || req.user.name,
       sellerImage: sellerDoc?.image || req.user.image || "",
@@ -546,25 +606,64 @@ export async function updateProduct(req, res, next) {
       });
     }
 
+    const releaseNote = String(req.body?.releaseNote || "").trim();
+    const requestedVersion = String(req.body?.version || "").trim();
+    const isMeaningfulUpdate = Boolean(
+      req.body?.isMeaningfulUpdate ??
+        (releaseNote ||
+          (updates.fileUrl && updates.fileUrl !== existing.fileUrl) ||
+          (updates.fileStorageKey &&
+            updates.fileStorageKey !== existing.fileStorageKey))
+    );
+
+    const now = new Date();
+    let updateEntry = null;
+
+    if (isMeaningfulUpdate) {
+      const nextVersion = requestedVersion || bumpSemver(existing.currentVersion || "1.0.0");
+      updateEntry = {
+        version: nextVersion,
+        summary: releaseNote || `Updated asset package to v${nextVersion}`,
+        fileUrl: updates.fileUrl ?? existing.fileUrl ?? "",
+        createdAt: now,
+        createdBy: String(req.user.id),
+      };
+      updates.currentVersion = nextVersion;
+    }
+
     if (req.user.role !== "admin") {
       updates.status = "Pending";
     }
-    updates.updatedAt = new Date();
+    updates.updatedAt = now;
+
+    const mongoOps = { $set: updates };
+    if (updateEntry) {
+      mongoOps.$push = {
+        updates: { $each: [updateEntry], $slice: -25 },
+      };
+    }
 
     const result = await db
       .collection("products")
       .findOneAndUpdate(
         { _id: new ObjectId(id) },
-        { $set: updates },
+        mongoOps,
         { returnDocument: "after" }
       );
 
     const updated = result?.value ?? result;
 
+    let notifiedBuyers = 0;
+    if (updateEntry && updated) {
+      notifiedBuyers = await createBuyerUpdateNotifications(db, updated, updateEntry);
+    }
+
     res.status(200).json({
       success: true,
       product: updated,
       data: updated,
+      updateEntry,
+      notifiedBuyers,
     });
   } catch (error) {
     next(error);

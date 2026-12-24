@@ -13,9 +13,10 @@ export function getAuth() {
   const trustedOrigins = [
     "http://localhost:3000",
     "https://pixelmart-client-olive.vercel.app",
-    "https://pixelmart-client-*.vercel.app",
     ...(process.env.CLIENT_URL
-      ? process.env.CLIENT_URL.split(",").map((u) => u.trim()).filter(Boolean)
+      ? process.env.CLIENT_URL.split(",")
+          .map((u) => u.trim().replace(/\/+$/, ""))
+          .filter(Boolean)
       : []),
   ];
 

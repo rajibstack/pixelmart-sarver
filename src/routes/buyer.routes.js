@@ -4,7 +4,8 @@ import path from "path";
 import express from "express";
 import { ObjectId } from "mongodb";
 import { connectDB, getDB } from "../config/db.js";
-import { getAuth } from "../config/auth.js";
+import { verifyToken } from "../middlewares/auth.middleware.js";
+import { checkBlocked } from "../middlewares/role.middleware.js";
 
 const router = express.Router();
 
@@ -13,20 +14,6 @@ function resolveDB() {
     return Promise.resolve(getDB());
   } catch {
     return connectDB();
-  }
-}
-
-async function requireAuth(req, res, next) {
-  try {
-    const auth = getAuth();
-    const session = await auth.api.getSession({ headers: req.headers });
-    if (!session?.user) {
-      return res.status(401).json({ message: "Unauthorized" });
-    }
-    req.user = session.user;
-    next();
-  } catch {
-    return res.status(401).json({ message: "Unauthorized" });
   }
 }
 
@@ -55,7 +42,9 @@ function isPaidOrder(order) {
   );
 }
 
-router.get("/purchases", requireAuth, async (req, res) => {
+router.use(verifyToken, checkBlocked);
+
+router.get("/purchases", async (req, res) => {
   try {
     const db = await resolveDB();
     const orders = await db
@@ -90,7 +79,7 @@ router.get("/purchases", requireAuth, async (req, res) => {
       purchases.map((p) => [
         `${String(p.orderId)}:${String(p.productId)}`,
         p.licenseKey,
-      ])
+      ]),
     );
 
     const formatted = [];
@@ -152,7 +141,7 @@ router.get("/purchases", requireAuth, async (req, res) => {
   }
 });
 
-router.get("/downloads/:orderId", requireAuth, async (req, res) => {
+router.get("/downloads/:orderId", async (req, res) => {
   try {
     const db = await resolveDB();
     const { orderId } = req.params;
@@ -229,7 +218,9 @@ router.get("/downloads/:orderId", requireAuth, async (req, res) => {
       fileUrl: product?.fileUrl || "",
     });
   } catch {
-    return res.status(500).json({ message: "Failed to authorize asset download." });
+    return res
+      .status(500)
+      .json({ message: "Failed to authorize asset download." });
   }
 });
 

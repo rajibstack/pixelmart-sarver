@@ -1,13 +1,6 @@
 import { ObjectId } from "mongodb";
 import { getDB } from "../config/db.js";
 
-function buildIdFilter(id) {
-  if (ObjectId.isValid(id)) {
-    return { $in: [id, new ObjectId(id)] };
-  }
-  return id;
-}
-
 async function recalculateProductRating(db, productId, productOid) {
   const matchFilter = productOid
     ? { productId: { $in: [String(productId), productOid] } }
@@ -93,11 +86,20 @@ export async function upsertReview(req, res, next) {
     }
 
     const hasPurchased = await db.collection("orders").findOne({
-      buyerId: req.user.id,
-      status: { $in: ["paid", "completed"] },
-      $or: [
-        { "items.productId": productOid },
-        { "items.productId": String(productId) },
+      $and: [
+        { $or: [{ buyerId: req.user.id }, { userId: req.user.id }] },
+        {
+          $or: [
+            { status: { $in: ["paid", "Paid", "completed"] } },
+            { paymentStatus: { $in: ["paid", "Paid", "completed"] } },
+          ],
+        },
+        {
+          $or: [
+            { "items.productId": productOid },
+            { "items.productId": String(productId) },
+          ],
+        },
       ],
     });
 
@@ -111,7 +113,7 @@ export async function upsertReview(req, res, next) {
     const now = new Date();
     const reviewFilter = {
       productId: { $in: [String(productId), productOid] },
-      buyerId: req.user.id,
+      $or: [{ buyerId: req.user.id }, { userId: req.user.id }],
     };
 
     const existing = await db.collection("reviews").findOne(reviewFilter);

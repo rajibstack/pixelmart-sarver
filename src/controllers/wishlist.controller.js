@@ -17,6 +17,11 @@ export async function getWishlist(req, res, next) {
           },
         },
         { $unwind: "$product" },
+        {
+          $match: {
+            "product.status": { $regex: /^approved$/i },
+          },
+        },
         { $sort: { createdAt: -1 } },
       ])
       .toArray();
@@ -46,11 +51,29 @@ export async function toggleWishlist(req, res, next) {
       return res.status(200).json({ success: true, wishlisted: false });
     }
 
-    await db.collection("wishlist").insertOne({
-      userId: req.user.id,
-      productId: oid,
-      createdAt: new Date(),
+    const product = await db.collection("products").findOne({
+      _id: oid,
+      status: { $regex: /^approved$/i },
     });
+
+    if (!product) {
+      return res.status(404).json({
+        success: false,
+        message: "Approved product not found",
+      });
+    }
+
+    await db.collection("wishlist").updateOne(
+      { userId: req.user.id, productId: oid },
+      {
+        $setOnInsert: {
+          userId: req.user.id,
+          productId: oid,
+          createdAt: new Date(),
+        },
+      },
+      { upsert: true }
+    );
 
     res.status(201).json({ success: true, wishlisted: true });
   } catch (error) {

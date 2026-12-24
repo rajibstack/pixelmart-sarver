@@ -5,14 +5,29 @@ import {
   updateReviewById,
   deleteReviewById,
 } from "../controllers/review.controller.js";
-import { verifySession } from "../middlewares/auth.middleware.js";
-import { checkBlocked } from "../middlewares/role.middleware.js";
+import { verifyToken } from "../middlewares/auth.middleware.js";
+import { checkBlocked, verifyBuyer } from "../middlewares/role.middleware.js";
+import { requireOwner } from "../middlewares/owner.middleware.js";
 
 const router = Router();
 
 router.get("/:productId", listProductReviews);
-router.post("/:productId", verifySession, checkBlocked, upsertReview);
-router.patch("/:reviewId", verifySession, checkBlocked, updateReviewById);
-router.delete("/:reviewId", verifySession, checkBlocked, deleteReviewById);
+router.post("/:productId", verifyToken, checkBlocked, verifyBuyer, upsertReview);
+router.patch(
+  "/:reviewId",
+  verifyToken,
+  checkBlocked,
+  verifyBuyer,
+  requireOwner("reviews", "buyerId", "reviewId"),
+  updateReviewById
+);
+router.delete(
+  "/:reviewId",
+  verifyToken,
+  checkBlocked,
+  verifyBuyer,
+  requireOwner("reviews", "buyerId", "reviewId"),
+  deleteReviewById
+);
 
 export default router;

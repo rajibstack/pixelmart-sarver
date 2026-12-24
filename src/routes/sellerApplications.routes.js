@@ -1,7 +1,8 @@
 import express from "express";
 import { ObjectId } from "mongodb";
 import { connectDB, getDB } from "../config/db.js";
-import { getAuth } from "../config/auth.js";
+import { verifyToken } from "../middlewares/auth.middleware.js";
+import { checkBlocked, verifyAdmin } from "../middlewares/role.middleware.js";
 
 const router = express.Router();
 
@@ -13,28 +14,9 @@ function resolveDB() {
   }
 }
 
-async function requireAuth(req, res, next) {
-  try {
-    const auth = getAuth();
-    const session = await auth.api.getSession({ headers: req.headers });
-    if (!session?.user) {
-      return res.status(401).json({ message: "Unauthorized" });
-    }
-    req.user = session.user;
-    next();
-  } catch {
-    return res.status(401).json({ message: "Unauthorized" });
-  }
-}
+router.use(verifyToken, checkBlocked);
 
-function requireAdmin(req, res, next) {
-  if (req.user?.role !== "admin") {
-    return res.status(403).json({ message: "Forbidden" });
-  }
-  next();
-}
-
-router.get("/me", requireAuth, async (req, res) => {
+router.get("/me", async (req, res) => {
   try {
     const db = await resolveDB();
     const application = await db
@@ -46,7 +28,7 @@ router.get("/me", requireAuth, async (req, res) => {
   }
 });
 
-router.post("/", requireAuth, async (req, res) => {
+router.post("/", async (req, res) => {
   try {
     const {
       storeName,
@@ -101,7 +83,7 @@ router.post("/", requireAuth, async (req, res) => {
   }
 });
 
-router.patch("/:id/review", requireAuth, requireAdmin, async (req, res) => {
+router.patch("/:id/review", verifyAdmin, async (req, res) => {
   try {
     const { id } = req.params;
     const { status, rejectionReason = "" } = req.body;
@@ -149,8 +131,8 @@ router.patch("/:id/review", requireAuth, requireAdmin, async (req, res) => {
     if (normalized === "Approved") {
       const rawUserId = application.userId;
       const userFilter = ObjectId.isValid(rawUserId)
-        ? { $or: [{ _id: rawUserId }, { _id: new ObjectId(rawUserId) }] }
-        : { _id: rawUserId };
+        ? { $or: [{ _id: rawUserId }, { _id: new ObjectId(rawUserId) }, { id: rawUserId }] }
+        : { $or: [{ _id: rawUserId }, { id: rawUserId }] };
 
       await db
         .collection("user")

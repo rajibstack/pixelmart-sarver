@@ -203,11 +203,28 @@ export async function confirmCheckoutSession(req, res, next) {
       .collection("orders")
       .findOne({ stripeSessionId: sessionId });
 
+    if (
+      existingOrder &&
+      String(existingOrder.buyerId || existingOrder.userId || "") !== String(req.user.id) &&
+      req.user.role !== "admin"
+    ) {
+      return res.status(403).json({ success: false, message: "Forbidden" });
+    }
+
     const stripe = getStripe();
     let order = existingOrder;
 
     if (stripe) {
       const session = await stripe.checkout.sessions.retrieve(sessionId);
+      const sessionBuyerId = String(session.metadata?.buyerId || "");
+      if (
+        sessionBuyerId &&
+        sessionBuyerId !== String(req.user.id) &&
+        req.user.role !== "admin"
+      ) {
+        return res.status(403).json({ success: false, message: "Forbidden" });
+      }
+
       if (session.payment_status === "paid") {
         const targetId =
           session.metadata?.orderId || (existingOrder ? String(existingOrder._id) : "");

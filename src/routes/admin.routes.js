@@ -1,7 +1,8 @@
 import express from "express";
 import { ObjectId } from "mongodb";
 import { connectDB, getDB } from "../config/db.js";
-import { getAuth } from "../config/auth.js";
+import { verifyToken } from "../middlewares/auth.middleware.js";
+import { checkBlocked, verifyAdmin } from "../middlewares/role.middleware.js";
 
 const router = express.Router();
 
@@ -21,35 +22,7 @@ function buildUserFilter(rawId) {
   return { $or: [{ _id: value }, { id: value }] };
 }
 
-async function requireAdmin(req, res, next) {
-  try {
-    const auth = getAuth();
-    const session = await auth.api.getSession({ headers: req.headers });
-    if (!session?.user) {
-      return res.status(401).json({ message: "Unauthorized" });
-    }
-
-    const db = await resolveDB();
-    const dbUser = await db.collection("user").findOne(buildUserFilter(session.user.id));
-    const role = dbUser?.role || session.user.role;
-    const status = String(dbUser?.status || session.user.status || "active").toLowerCase();
-
-    if (status === "blocked" || status === "banned") {
-      return res.status(403).json({ message: "Account is blocked." });
-    }
-
-    if (role !== "admin") {
-      return res.status(403).json({ message: "Forbidden: Admin access required" });
-    }
-
-    req.user = { ...session.user, role, status };
-    next();
-  } catch {
-    return res.status(401).json({ message: "Unauthorized" });
-  }
-}
-
-router.use(requireAdmin);
+router.use(verifyToken, checkBlocked, verifyAdmin);
 
 router.get("/overview", async (req, res) => {
   try {

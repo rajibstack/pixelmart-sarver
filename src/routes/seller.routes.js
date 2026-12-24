@@ -1,7 +1,9 @@
 import express from "express";
 import { ObjectId } from "mongodb";
 import { connectDB, getDB } from "../config/db.js";
-import { getAuth } from "../config/auth.js";
+import { verifyToken } from "../middlewares/auth.middleware.js";
+import { checkBlocked, verifySeller } from "../middlewares/role.middleware.js";
+import { requireOwner } from "../middlewares/owner.middleware.js";
 
 const router = express.Router();
 
@@ -10,39 +12,6 @@ function resolveDB() {
     return Promise.resolve(getDB());
   } catch {
     return connectDB();
-  }
-}
-
-async function requireSeller(req, res, next) {
-  try {
-    const auth = getAuth();
-    const session = await auth.api.getSession({ headers: req.headers });
-    if (!session?.user) {
-      return res.status(401).json({ message: "Unauthorized" });
-    }
-
-    const db = await resolveDB();
-    const uid = String(session.user.id);
-    const filter = ObjectId.isValid(uid)
-      ? { $or: [{ _id: new ObjectId(uid) }, { _id: uid }, { id: uid }] }
-      : { $or: [{ _id: uid }, { id: uid }] };
-
-    const dbUser = await db.collection("user").findOne(filter);
-    const role = dbUser?.role || session.user.role;
-    const status = String(dbUser?.status || session.user.status || "active").toLowerCase();
-
-    if (status === "blocked" || status === "banned") {
-      return res.status(403).json({ message: "Account is blocked." });
-    }
-
-    if (role !== "seller" && role !== "admin") {
-      return res.status(403).json({ message: "Forbidden: Seller access required" });
-    }
-
-    req.user = { ...session.user, role, status };
-    next();
-  } catch {
-    return res.status(401).json({ message: "Unauthorized" });
   }
 }
 
@@ -57,7 +26,7 @@ function isPaidOrderDoc(order) {
   );
 }
 
-router.use(requireSeller);
+router.use(verifyToken, checkBlocked, verifySeller);
 
 router.get("/dashboard", async (req, res) => {
   try {
@@ -242,25 +211,27 @@ router.post("/products", async (req, res) => {
   }
 });
 
-router.delete("/products/:id", async (req, res) => {
-  try {
-    if (!ObjectId.isValid(req.params.id)) {
-      return res.status(400).json({ message: "Invalid product ID." });
+router.delete(
+  "/products/:id",
+  requireOwner("products", "sellerId", "id"),
+  async (req, res) => {
+    try {
+      const db = await resolveDB();
+      const filter =
+        req.user.role === "admin"
+          ? { _id: new ObjectId(req.params.id) }
+          : { _id: new ObjectId(req.params.id), sellerId: req.user.id };
+
+      const result = await db.collection("products").deleteOne(filter);
+      if (!result.deletedCount) {
+        return res.status(404).json({ message: "Product not found." });
+      }
+      return res.json({ message: "Product deleted." });
+    } catch {
+      return res.status(500).json({ message: "Failed to delete product." });
     }
-    const db = await resolveDB();
-    const filter = {
-      _id: new ObjectId(req.params.id),
-      sellerId: req.user.id,
-    };
-    const result = await db.collection("products").deleteOne(filter);
-    if (!result.deletedCount) {
-      return res.status(404).json({ message: "Product not found." });
-    }
-    return res.json({ message: "Product deleted." });
-  } catch {
-    return res.status(500).json({ message: "Failed to delete product." });
   }
-});
+);
 
 router.get("/sales", async (req, res) => {
   try {

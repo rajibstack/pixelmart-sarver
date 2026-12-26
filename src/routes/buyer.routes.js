@@ -6,6 +6,11 @@ import { ObjectId } from "mongodb";
 import { connectDB, getDB } from "../config/db.js";
 import { verifyToken } from "../middlewares/auth.middleware.js";
 import { checkBlocked } from "../middlewares/role.middleware.js";
+import {
+  listBuyerProductUpdates,
+  markBuyerUpdateRead,
+  markAllBuyerUpdatesRead,
+} from "../controllers/buyerUpdates.controller.js";
 
 const router = express.Router();
 
@@ -37,8 +42,10 @@ function isPaidOrder(order) {
   return (
     status === "paid" ||
     status === "completed" ||
+    status === "succeeded" ||
     paymentStatus === "paid" ||
-    paymentStatus === "completed"
+    paymentStatus === "completed" ||
+    paymentStatus === "succeeded"
   );
 }
 
@@ -54,8 +61,8 @@ router.get("/purchases", async (req, res) => {
           { $or: [{ buyerId: req.user.id }, { userId: req.user.id }] },
           {
             $or: [
-              { status: { $in: ["paid", "Paid", "completed"] } },
-              { paymentStatus: { $in: ["paid", "Paid", "completed"] } },
+              { status: { $in: ["paid", "Paid", "completed", "succeeded"] } },
+              { paymentStatus: { $in: ["paid", "Paid", "completed", "succeeded"] } },
             ],
           },
         ],
@@ -79,7 +86,7 @@ router.get("/purchases", async (req, res) => {
       purchases.map((p) => [
         `${String(p.orderId)}:${String(p.productId)}`,
         p.licenseKey,
-      ]),
+      ])
     );
 
     const productIds = new Set();
@@ -93,17 +100,18 @@ router.get("/purchases", async (req, res) => {
       }
     }
 
-    const oidList = [...productIds]
+    const idList = [...productIds];
+    const oidList = idList
       .filter((id) => ObjectId.isValid(id))
       .map((id) => new ObjectId(id));
 
     const productDocs =
-      productIds.size > 0
+      idList.length > 0
         ? await db
             .collection("products")
             .find({
               $or: [
-                { id: { $in: [...productIds] } },
+                { id: { $in: idList } },
                 ...(oidList.length > 0 ? [{ _id: { $in: oidList } }] : []),
               ],
             })
@@ -113,6 +121,8 @@ router.get("/purchases", async (req, res) => {
               currentVersion: 1,
               updates: 1,
               updatedAt: 1,
+              fileStorageKey: 1,
+              fileUrl: 1,
             })
             .toArray()
         : [];
@@ -127,6 +137,8 @@ router.get("/purchases", async (req, res) => {
             ? prod.updates[prod.updates.length - 1]
             : null,
         updatedAt: prod?.updatedAt || null,
+        fileStorageKey: prod?.fileStorageKey || "",
+        fileUrl: prod?.fileUrl || "",
       };
       if (prod?._id) productMetaMap.set(String(prod._id), meta);
       if (prod?.id) productMetaMap.set(String(prod.id), meta);
@@ -201,91 +213,9 @@ router.get("/purchases", async (req, res) => {
   }
 });
 
-router.get("/product-updates", async (req, res) => {
-  try {
-    const db = await resolveDB();
-    const buyerId = String(req.user.id);
-
-    const notifications = await db
-      .collection("product_update_notifications")
-      .find({ buyerId })
-      .sort({ createdAt: -1 })
-      .limit(100)
-      .toArray();
-
-    const unreadCount = notifications.filter((n) => !n.isRead).length;
-
-    res.set("Cache-Control", "no-store");
-    return res.json({
-      success: true,
-      unreadCount,
-      updates: notifications,
-      data: notifications,
-    });
-  } catch {
-    return res
-      .status(500)
-      .json({ message: "Failed to load product updates." });
-  }
-});
-
-router.patch("/product-updates/read-all", async (req, res) => {
-  try {
-    const db = await resolveDB();
-    const buyerId = String(req.user.id);
-
-    await db
-      .collection("product_update_notifications")
-      .updateMany(
-        { buyerId, isRead: false },
-        { $set: { isRead: true, readAt: new Date() } },
-      );
-
-    return res.json({
-      success: true,
-      message: "All product updates marked as read.",
-    });
-  } catch {
-    return res
-      .status(500)
-      .json({ message: "Failed to update notifications." });
-  }
-});
-
-router.patch("/product-updates/:notificationId/read", async (req, res) => {
-  try {
-    const db = await resolveDB();
-    const { notificationId } = req.params;
-    const buyerId = String(req.user.id);
-
-    if (!ObjectId.isValid(notificationId)) {
-      return res.status(400).json({ message: "Invalid notification ID." });
-    }
-
-    const result = await db
-      .collection("product_update_notifications")
-      .findOneAndUpdate(
-        { _id: new ObjectId(notificationId), buyerId },
-        { $set: { isRead: true, readAt: new Date() } },
-        { returnDocument: "after" },
-      );
-
-    const updated = result?.value ?? result;
-    if (!updated) {
-      return res.status(404).json({ message: "Notification not found." });
-    }
-
-    return res.json({
-      success: true,
-      notification: updated,
-      data: updated,
-    });
-  } catch {
-    return res
-      .status(500)
-      .json({ message: "Failed to mark notification as read." });
-  }
-});
+router.get("/product-updates", listBuyerProductUpdates);
+router.patch("/product-updates/read-all", markAllBuyerUpdatesRead);
+router.patch("/product-updates/:notificationId/read", markBuyerUpdateRead);
 
 router.get("/downloads/:orderId", async (req, res) => {
   try {
@@ -316,7 +246,7 @@ router.get("/downloads/:orderId", async (req, res) => {
 
     const productFilter = ObjectId.isValid(String(targetProductId))
       ? { _id: new ObjectId(String(targetProductId)) }
-      : { id: targetProductId };
+      : { id: String(targetProductId) };
 
     const product = await db.collection("products").findOne(productFilter);
     const matchedItem = Array.isArray(order.items)
@@ -337,16 +267,27 @@ router.get("/downloads/:orderId", async (req, res) => {
       order.licenseKey ||
       buildDeterministicLicenseKey(order._id, targetProductId);
 
-    if (req.query?.raw === "1" && product?.fileStorageKey) {
-      const safeKey = path.basename(String(product.fileStorageKey));
-      const storageRoot = path.resolve(process.cwd(), "uploads");
-      const fullPath = path.resolve(storageRoot, safeKey);
-      if (
-        fullPath.startsWith(storageRoot + path.sep) &&
-        fs.existsSync(fullPath)
-      ) {
-        return res.download(fullPath);
+    if (req.query?.raw === "1") {
+      if (product?.fileStorageKey) {
+        const safeKey = path.basename(String(product.fileStorageKey));
+        const storageRoot = path.resolve(process.cwd(), "uploads");
+        const fullPath = path.resolve(storageRoot, safeKey);
+        if (
+          fullPath.startsWith(storageRoot + path.sep) &&
+          fs.existsSync(fullPath)
+        ) {
+          return res.download(fullPath);
+        }
       }
+
+      if (product?.fileUrl && /^https?:\/\//i.test(String(product.fileUrl))) {
+        return res.redirect(302, String(product.fileUrl));
+      }
+
+      return res.status(404).json({
+        message: "Asset file is not available on the server yet.",
+        storageKey: product?.fileStorageKey || "",
+      });
     }
 
     return res.json({

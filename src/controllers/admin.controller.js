@@ -23,8 +23,8 @@ export async function getAdminStats(req, res, next) {
       db.collection("products").countDocuments({ status: /^pending$/i }),
       db.collection("orders").countDocuments({
         $or: [
-          { status: { $in: ["paid", "Paid", "completed"] } },
-          { paymentStatus: { $in: ["paid", "Paid", "completed"] } },
+          { status: { $in: ["paid", "Paid", "completed", "succeeded"] } },
+          { paymentStatus: { $in: ["paid", "Paid", "completed", "succeeded"] } },
         ],
       }),
       db
@@ -33,8 +33,8 @@ export async function getAdminStats(req, res, next) {
           {
             $match: {
               $or: [
-                { status: { $in: ["paid", "Paid", "completed"] } },
-                { paymentStatus: { $in: ["paid", "Paid", "completed"] } },
+                { status: { $in: ["paid", "Paid", "completed", "succeeded"] } },
+                { paymentStatus: { $in: ["paid", "Paid", "completed", "succeeded"] } },
               ],
             },
           },
@@ -80,7 +80,7 @@ export async function listAllProducts(req, res, next) {
       .sort({ createdAt: -1 })
       .toArray();
 
-    res.status(200).json({ success: true, data: products });
+    res.status(200).json({ success: true, products, data: products });
   } catch (error) {
     next(error);
   }
@@ -98,8 +98,11 @@ export async function moderateProduct(req, res, next) {
 
     const statusMap = {
       approved: "Approved",
+      approve: "Approved",
       rejected: "Rejected",
+      reject: "Rejected",
       pending: "Pending",
+      archived: "Archived",
     };
     const nextStatus = statusMap[rawStatus];
 
@@ -107,11 +110,31 @@ export async function moderateProduct(req, res, next) {
       return res.status(400).json({ success: false, message: "Invalid status" });
     }
 
+    const now = new Date();
+    const reason = String(
+      req.body?.rejectionReason || req.body?.adminNote || req.body?.reviewNote || ""
+    ).trim();
+
+    const setFields = {
+      status: nextStatus,
+      updatedAt: now,
+      moderatedAt: now,
+      moderatedBy: String(req.user?.id || ""),
+    };
+
+    if (nextStatus === "Rejected") {
+      setFields.rejectionReason = reason || "Does not meet marketplace guidelines.";
+      setFields.adminNote = setFields.rejectionReason;
+    } else if (nextStatus === "Approved") {
+      setFields.rejectionReason = "";
+      setFields.adminNote = "";
+    }
+
     const result = await db
       .collection("products")
       .findOneAndUpdate(
         { _id: new ObjectId(id) },
-        { $set: { status: nextStatus, updatedAt: new Date() } },
+        { $set: setFields },
         { returnDocument: "after" }
       );
 
@@ -120,7 +143,11 @@ export async function moderateProduct(req, res, next) {
       return res.status(404).json({ success: false, message: "Product not found" });
     }
 
-    res.status(200).json({ success: true, data: updated });
+    res.status(200).json({
+      success: true,
+      product: updated,
+      data: updated,
+    });
   } catch (error) {
     next(error);
   }
@@ -135,7 +162,7 @@ export async function listAllUsers(req, res, next) {
       .sort({ createdAt: -1 })
       .toArray();
 
-    res.status(200).json({ success: true, data: users });
+    res.status(200).json({ success: true, users, data: users });
   } catch (error) {
     next(error);
   }
@@ -165,7 +192,7 @@ export async function updateUserRole(req, res, next) {
       return res.status(404).json({ success: false, message: "User not found" });
     }
 
-    res.status(200).json({ success: true, data: updated });
+    res.status(200).json({ success: true, user: updated, data: updated });
   } catch (error) {
     next(error);
   }
@@ -200,7 +227,7 @@ export async function toggleUserBlock(req, res, next) {
       return res.status(404).json({ success: false, message: "User not found" });
     }
 
-    res.status(200).json({ success: true, data: updated });
+    res.status(200).json({ success: true, user: updated, data: updated });
   } catch (error) {
     next(error);
   }

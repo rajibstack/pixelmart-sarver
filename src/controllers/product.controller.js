@@ -31,13 +31,32 @@ async function createBuyerUpdateNotifications(db, product, updateEntry) {
     ? [productIdStr, new ObjectId(productIdStr)]
     : [productIdStr];
 
+  const paidValues = [
+    "paid",
+    "completed",
+    "succeeded",
+    "Paid",
+    "Completed",
+    "PAID",
+    "COMPLETED",
+  ];
+
   const orders = await db
     .collection("orders")
     .find({
-      status: { $in: ["paid", "completed", "succeeded", "Paid", "Completed"] },
-      $or: [
-        { productId: { $in: candidateProductIds } },
-        { "items.productId": { $in: candidateProductIds } },
+      $and: [
+        {
+          $or: [
+            { status: { $in: paidValues } },
+            { paymentStatus: { $in: paidValues } },
+          ],
+        },
+        {
+          $or: [
+            { productId: { $in: candidateProductIds } },
+            { "items.productId": { $in: candidateProductIds } },
+          ],
+        },
       ],
     })
     .project({ buyerId: 1, userId: 1, customerId: 1 })
@@ -64,6 +83,7 @@ async function createBuyerUpdateNotifications(db, product, updateEntry) {
     version: updateEntry.version,
     summary: updateEntry.summary,
     fileUrl: updateEntry.fileUrl || product.fileUrl || "",
+    fileStorageKey: updateEntry.fileStorageKey || product.fileStorageKey || "",
     isRead: false,
     createdAt: now,
     readAt: null,
@@ -625,6 +645,7 @@ export async function updateProduct(req, res, next) {
         version: nextVersion,
         summary: releaseNote || `Updated asset package to v${nextVersion}`,
         fileUrl: updates.fileUrl ?? existing.fileUrl ?? "",
+        fileStorageKey: updates.fileStorageKey ?? existing.fileStorageKey ?? "",
         createdAt: now,
         createdBy: String(req.user.id),
       };

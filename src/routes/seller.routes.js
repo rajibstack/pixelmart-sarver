@@ -4,6 +4,7 @@ import { connectDB, getDB } from "../config/db.js";
 import { verifyToken } from "../middlewares/auth.middleware.js";
 import { checkBlocked, verifySeller } from "../middlewares/role.middleware.js";
 import { requireOwner } from "../middlewares/owner.middleware.js";
+import { updateProduct } from "../controllers/product.controller.js";
 
 const router = express.Router();
 
@@ -88,7 +89,10 @@ router.get("/dashboard", async (req, res) => {
           estimatedEarnings += share;
 
           if (monthKey !== "unknown") {
-            monthlyMap.set(monthKey, Number(((monthlyMap.get(monthKey) || 0) + share).toFixed(2)));
+            monthlyMap.set(
+              monthKey,
+              Number(((monthlyMap.get(monthKey) || 0) + share).toFixed(2))
+            );
           }
         }
       } else if (String(order.sellerId) === sellerId) {
@@ -100,7 +104,10 @@ router.get("/dashboard", async (req, res) => {
         estimatedEarnings += share;
 
         if (monthKey !== "unknown") {
-          monthlyMap.set(monthKey, Number(((monthlyMap.get(monthKey) || 0) + share).toFixed(2)));
+          monthlyMap.set(
+            monthKey,
+            Number(((monthlyMap.get(monthKey) || 0) + share).toFixed(2))
+          );
         }
       }
     }
@@ -210,6 +217,52 @@ router.post("/products", async (req, res) => {
     return res.status(500).json({ message: "Failed to submit product." });
   }
 });
+
+router.patch(
+  "/products/:id",
+  requireOwner("products", "sellerId", "id"),
+  updateProduct
+);
+
+router.patch(
+  "/products/:id/archive",
+  requireOwner("products", "sellerId", "id"),
+  async (req, res) => {
+    try {
+      const { id } = req.params;
+      if (!ObjectId.isValid(id)) {
+        return res.status(400).json({ message: "Invalid product ID." });
+      }
+
+      const db = await resolveDB();
+      const filter =
+        req.user.role === "admin"
+          ? { _id: new ObjectId(id) }
+          : { _id: new ObjectId(id), sellerId: req.user.id };
+
+      const result = await db.collection("products").findOneAndUpdate(
+        filter,
+        {
+          $set: {
+            status: "Archived",
+            archivedAt: new Date(),
+            updatedAt: new Date(),
+          },
+        },
+        { returnDocument: "after" }
+      );
+
+      const updated = result?.value ?? result;
+      if (!updated) {
+        return res.status(404).json({ message: "Product not found." });
+      }
+
+      return res.json({ success: true, product: updated, message: "Product archived." });
+    } catch {
+      return res.status(500).json({ message: "Failed to archive product." });
+    }
+  }
+);
 
 router.delete(
   "/products/:id",

@@ -23,7 +23,7 @@ export function getAuth() {
   authInstance = betterAuth({
     database: mongodbAdapter(db),
     secret: process.env.BETTER_AUTH_SECRET,
-    baseURL: process.env.BETTER_AUTH_URL || "http://localhost:5000",
+    baseURL: (process.env.BETTER_AUTH_URL || "http://localhost:5000").replace(/\/+$/, ""),
     trustedOrigins: [...new Set(trustedOrigins)],
     emailAndPassword: {
       enabled: true,
@@ -35,7 +35,10 @@ export function getAuth() {
       },
     },
     advanced: {
+      useSecureCookies: isProd,
       defaultCookieAttributes: {
+        httpOnly: true,
+        path: "/",
         sameSite: isProd ? "none" : "lax",
         secure: isProd,
       },

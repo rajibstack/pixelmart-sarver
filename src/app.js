@@ -25,6 +25,7 @@ import { renderStatusPage } from "./views/statusPage.js";
 import { renderHealthPage } from "./views/healthPage.js";
 
 const app = express();
+app.set("trust proxy", 1);
 
 function buildHealthPayload() {
   const mem = process.memoryUsage().heapUsed / (1024 * 1024);
@@ -57,8 +58,7 @@ app.use(
       const isAllowed =
         allowedOrigins.includes(cleanOrigin) ||
         /^https:\/\/pixelmart-client.*\.vercel\.app$/.test(cleanOrigin);
-      if (isAllowed) return callback(null, true);
-      return callback(new Error("Not allowed by CORS"));
+      return callback(null, isAllowed);
     },
     credentials: true,
   })
@@ -86,8 +86,12 @@ app.post(
   handleStripeWebhook
 );
 
+let authHandler;
 app.all("/api/auth/*splat", (req, res) => {
-  return toNodeHandler(getAuth())(req, res);
+  if (!authHandler) {
+    authHandler = toNodeHandler(getAuth());
+  }
+  return authHandler(req, res);
 });
 
 app.use(express.json({ limit: "2mb" }));

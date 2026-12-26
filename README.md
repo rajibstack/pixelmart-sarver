@@ -72,3 +72,4 @@ Health check endpoints: `GET /`, `GET /health`, `GET /api/health`.
 
 - On Vercel, set `NODE_ENV=production`, `BETTER_AUTH_URL` to your deployed backend URL, and `CLIENT_URL` to your allowed frontend origin(s), then redeploy.
 - Ensure MongoDB Atlas IP access rules allow serverless outbound connections.
+
